@@ -1,0 +1,11 @@
+{
+  "name": "personal-ai-trader",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "个人 AI 交易助手（Windows 本地可测试版 · C方案三层分流 · 做T回测 · 交易纪律监督）",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test tests/core.test.js"
+  }
+}

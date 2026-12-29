@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>个人 AI 交易助手 · C方案本地工作台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">AI</div>
+      <div>
+        <h1>个人 AI 交易助手 <span class="tag-pill">C方案 · 混合分流</span></h1>
+        <p class="subtitle">仅本地分析与纪律监督 · 手动在东方财富确认下单 · 不触碰交易密码</p>
+      </div>
+    </div>
+    <div class="sim-controls">
+      <select id="dataModeSelect" class="input-sm" title="切换真实行情或模拟情景">
+        <option value="simulated">模式：模拟情景演进</option>
+        <option value="live">模式：真实 A 股行情</option>
+      </select>
+      <select id="scenarioSelect" class="input-sm" title="切换模拟行情情景"></select>
+      <button id="btnRefreshLive" class="btn btn-primary hidden">立即刷新</button>
+      <button id="btnStepSim" class="btn btn-primary">推进 5 分钟</button>
+      <select id="autoIntervalSelect" class="input-sm" title="自动刷新频率（A股Level-1最快3秒一帧）">
+        <option value="3" selected>实时极速: 3秒</option>
+        <option value="5">自动刷新: 5秒</option>
+        <option value="10">自动刷新: 10秒</option>
+        <option value="30">自动刷新: 30秒</option>
+        <option value="0">自动刷新: 关闭</option>
+      </select>
+      <button id="btnNotifyPerm" class="btn btn-ghost">桌面提醒</button>
+      <span id="freshnessBadge" class="badge badge-ok">行情正常 · 10:22</span>
+    </div>
+  </header>
+
+  <div id="staleBanner" class="stale-banner hidden">
+    ⚠️ 行情数据已过期（超过阈值），系统已自动停止产生新提醒！请先恢复数据源刷新后再操作。
+  </div>
+
+  <nav class="tabs" id="mainTabs">
+    <button class="tab active" data-tab="buysell">🎯 AI 买卖点分析</button>
+    <button class="tab" data-tab="overview">账户总览</button>
+    <button class="tab" data-tab="monitor">AI 盯盘分流</button>
+    <button class="tab" data-tab="tbacktest">做 T 测算与回测</button>
+    <button class="tab" data-tab="discipline">交易纪律与 10 天卡</button>
+    <button class="tab" data-tab="sync">交割单同步</button>
+    <button class="tab" data-tab="review">每日复盘</button>
+    <button class="tab" data-tab="settings">设置</button>
+    <a href="/f10.html" class="tab tab-link" title="自选股基本面 F10 财务、股东与金融影响深度分析">🏢 自选股 F10 分析</a>
+    <a href="/kline.html" class="tab tab-link" title="全屏分时做 T 与 K 线盯盘终端">⚡ 全屏看盘</a>
+  </nav>
+
+  <main class="container">
+    <!-- TAB 0 (默认首页): AI 买卖点分析 -->
+    <section id="tab-buysell" class="tab-panel active">
+      <div class="hero-bar">
+        <div>
+          <h2 style="font-size:16px;margin-bottom:4px">🎯 持仓实时买卖点分析（基于真实 60 日 K 线支撑/压力 + 实时现价）</h2>
+          <p class="muted" id="buySellMeta">点击右侧按钮立即拉取 全部持仓股票最新真实行情与 60 日 K 线，自动算出每只票的参考买点、参考卖点与防守位。</p>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <a href="/kline.html" class="btn btn-primary" style="text-decoration:none;background:#0ea5e9">🖥️ 打开全屏分时 + K 线独立看盘页</a>
+          <button id="btnRefreshSignals" class="btn btn-primary">🔄 刷新真实行情 & 重算买卖点</button>
+        </div>
+      </div>
+      <div class="card radar-home-card" id="morningRadarHome">
+        <div class="card-header" style="margin-bottom:10px">
+          <div>
+            <h2 id="radarHomeTitle">📡 早盘做 T 候选雷达 Top 3（9:25~9:45 竞价与早盘振幅筛选）</h2>
+            <div class="muted" style="margin-top:2px">综合开盘跳空、早盘/当前振幅、实时量比与扣「最低 5 元佣金」净赚空间自动排序，明确提示今日偏正 T 还是偏反 T。</div>
+          </div>
+          <button type="button" id="btnRefreshRadarHome" class="btn btn-ghost btn-sm" style="white-space:nowrap">刷新雷达排名</button>
+        </div>
+        <div id="radarHomeGrid" class="radar-home-grid">
+          <div class="muted" style="padding:8px">正在扫描 持仓早盘与振幅数据...</div>
+        </div>
+      </div>
+
+      <div class="kpi-grid" id="buySellSummaryKpis"></div>
+
+      <div class="buysell-grid" id="buySellCardsGrid"></div>
+    </section>
+
+    <!-- TAB 1: 账户总览 -->
+    <section id="tab-overview" class="tab-panel">
+      <div class="kpi-grid" id="summaryKpis"></div>
+      <div class="card">
+        <div class="card-header">
+          <h2>持仓结构与风险分布（A 股习惯：红涨绿跌）</h2>
+          <span id="marketBar" class="muted"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>股票</th>
+                <th>持仓 / 可卖</th>
+                <th>成本价</th>
+                <th id="thCurrentPrice">模拟现价</th>
+                <th>市值 / 仓位</th>
+                <th>持仓盈亏</th>
+                <th>亏损贡献</th>
+                <th>回本需涨</th>
+                <th>当前定位</th>
+              </tr>
+            </thead>
+            <tbody id="holdingsTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: AI 盯盘与 C 方案分流 -->
+    <section id="tab-monitor" class="tab-panel">
+      <div class="kpi-grid" id="routingKpis"></div>
+      <div class="split-2">
+        <div class="card">
+          <div class="card-header">
+            <h2>持仓标的实时信号（6 维度参考分 + 失效条件）</h2>
+            <span class="muted">独立风控优先于评分</span>
+          </div>
+          <div id="signalsGrid" class="signal-list"></div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <h2>C 方案三层分流事件流（Layer 2 / Layer 3 / 告警）</h2>
+            <span class="muted">Layer 1 平稳行情本地零成本消化</span>
+          </div>
+          <div id="routingFeed" class="event-feed"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: 做 T 测算与多策略回测 -->
+    <section id="tab-tbacktest" class="tab-panel">
+      <div class="split-2">
+        <div class="card">
+          <div class="card-header">
+            <h2>交互式做 T 扣费测算器（按当前万 2.5 费率）</h2>
+          </div>
+          <form id="tCalcForm" class="form-grid">
+            <label>标的
+              <select id="tCalcCode" class="input"></select>
+            </label>
+            <label>操作股数（100 整数倍）
+              <input id="tCalcShares" type="number" step="100" value="300" class="input" />
+            </label>
+            <div class="full-span share-quick-bar" id="tCalcShareChips">
+              <span class="muted" style="font-size:11.5px">快捷股数：</span>
+              <button type="button" class="share-chip" data-shares="100">100</button>
+              <button type="button" class="share-chip" data-shares="200">200</button>
+              <button type="button" class="share-chip" data-shares="300">300</button>
+              <button type="button" class="share-chip" data-shares="400">400</button>
+              <button type="button" class="share-chip" data-shares="500">500</button>
+              <button type="button" class="share-chip" data-shares="800">800</button>
+              <button type="button" class="share-chip" data-shares="1000">1000</button>
+              <button type="button" class="share-chip ratio" data-ratio="0.5">半仓</button>
+              <button type="button" class="share-chip ratio" data-ratio="1">全仓</button>
+            </div>
+            <label>反 T 卖出价（元）
+              <input id="tCalcSell" type="number" step="0.01" value="11.80" class="input" />
+            </label>
+            <label>反 T 买回价（元）
+              <input id="tCalcBuy" type="number" step="0.01" value="11.45" class="input" />
+            </label>
+            <button type="submit" class="btn btn-primary full-span">计算扣费后净收益</button>
+          </form>
+          <div id="tCalcResult" class="result-box"></div>
+          <div class="intraday-suggest-wrap">
+            <div class="intraday-suggest-head">
+              <div>
+                <strong>⚡ 持仓个股分时建议买卖价</strong>
+                <span class="muted" style="margin-left:6px">点击任意股票一键填入上方并测算</span>
+              </div>
+              <button type="button" id="btnRefreshIntradaySuggest" class="btn btn-ghost btn-sm" style="white-space:nowrap;flex-shrink:0">刷新分时价</button>
+            </div>
+            <div id="intradaySuggestList" class="intraday-suggest-list">
+              <div class="muted" style="padding:10px">正在加载 持仓分时建议买卖价...</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>多策略同口径回测对照（支持真实历史 K 线）</h2>
+            <span class="muted">不复权原始价 · 扣万 2.5 与印花税</span>
+          </div>
+          <form id="btForm" class="form-grid">
+            <label>回测标的
+              <select id="btCode" class="input"></select>
+            </label>
+            <label>回测类型 / 数据源
+              <select id="btSourceType" class="input">
+                <option value="real_5m">真实历史：近 20 日 5 分钟（日内反 T）</option>
+                <option value="real_1d">真实历史：近 90 日日线（跨日波段）</option>
+                <option value="simulated">模拟情景：单日 1 分钟演进</option>
+              </select>
+            </label>
+            <label id="btScenarioWrap" class="hidden">模拟情景
+              <select id="btScenario" class="input"></select>
+            </label>
+            <label>做 T / 波段股数
+              <input id="btShares" type="number" step="100" value="300" class="input" />
+            </label>
+            <label>触发涨跌幅 (%)
+              <input id="btTrigger" type="number" step="0.1" value="1.0" class="input" />
+            </label>
+            <button type="submit" id="btnRunBt" class="btn btn-primary full-span">运行多策略同口径对比</button>
+          </form>
+          <div id="btVerdict" class="result-box hidden"></div>
+          <div id="btChartWrap" class="chart-wrap"></div>
+          <div id="btTableWrap" class="table-wrap"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: 交易纪律与 10 天打卡 -->
+    <section id="tab-discipline" class="tab-panel">
+      <div class="split-2">
+        <div class="card">
+          <div class="card-header">
+            <h2>下单前独立纪律硬核审查</h2>
+            <button id="btnDemoViolate" class="btn btn-danger btn-sm">一键演示：冲动补仓纪律拦截</button>
+          </div>
+          <form id="discCheckForm" class="form-grid">
+            <label>标的
+              <select id="dcCode" class="input"></select>
+            </label>
+            <label>方向
+              <select id="dcSide" class="input">
+                <option value="buy">买入 / 补仓</option>
+                <option value="sell">卖出 / 反T先卖</option>
+              </select>
+            </label>
+            <label>拟操作股数
+              <input id="dcShares" type="number" step="100" value="500" class="input" />
+            </label>
+            <label>拟委托价格（元）
+              <input id="dcPrice" type="number" step="0.01" value="52.00" class="input" />
+            </label>
+            <label class="checkbox-label full-span">
+              <input id="dcIsBuyback" type="checkbox" />
+              这是当日已完成「先卖后买」的反 T 回补（不增加底仓）
+            </label>
+            <label class="checkbox-label full-span">
+              <input id="dcLog" type="checkbox" />
+              同时写入今日纪律检查记录
+            </label>
+            <button type="submit" class="btn btn-primary full-span">执行纪律检查</button>
+          </form>
+          <div id="discCheckResult" class="result-box"></div>
+          <div id="cooldownBox" class="cooldown-box hidden">
+            <div>
+              <strong>🛑 冲动隔离倒计时</strong>
+              <p class="muted">关掉券商委托框，起身离开屏幕，冷静后再决定是否记录模拟。</p>
+            </div>
+            <div class="cooldown-timer" id="cooldownTimer">10:00</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>纪律归因统计（未标注单列，不混入违规成本）</h2>
+          </div>
+          <div id="attributionPanel"></div>
+          <hr class="divider" />
+          <div class="card-header">
+            <h3>盘前交易计划（带时间戳）</h3>
+          </div>
+          <form id="planForm" class="form-grid">
+            <label>标的
+              <select id="planCode" class="input"></select>
+            </label>
+            <label>最大股数
+              <input id="planMaxShares" type="number" step="100" value="300" class="input" />
+            </label>
+            <label class="full-span">触发条件
+              <input id="planTrigger" type="text" placeholder="例如：冲高偏离均价 +1.2% 且量价滞涨" class="input" />
+            </label>
+            <label class="full-span">失效条件
+              <input id="planInvalid" type="text" placeholder="例如：放量突破日内高点则取消，绝不追高" class="input" />
+            </label>
+            <button type="submit" class="btn btn-primary full-span">保存盘前计划</button>
+          </form>
+          <div id="plansList" class="plan-list"></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:16px">
+        <div class="card-header">
+          <h2>10 天交易纪律训练卡（目标：计划外委托为 0）</h2>
+          <span id="challengeScore" class="badge badge-ok">达标 0 / 10 天</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>天数</th>
+                <th>日期</th>
+                <th>触发冲动的事</th>
+                <th>我的动作</th>
+                <th>计划外委托笔数</th>
+                <th>明天改一件事</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="challengeBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: 交割单与持仓同步 -->
+    <section id="tab-sync" class="tab-panel">
+      <div class="split-2">
+        <div class="card">
+          <div class="card-header">
+            <h2>东方财富交割单 / 委托记录导入（支持文件拖拽 & 自动去重）</h2>
+            <button id="btnSampleCsv" class="btn btn-ghost btn-sm">填入示例 CSV</button>
+          </div>
+          <div id="csvDropZone" class="drop-zone">
+            <div>📂 将东方财富导出的 <strong>.csv / .txt / .xls(制表符)</strong> 文件拖到这里，或点击选择文件（自动识别 GBK / UTF-8）</div>
+            <input id="csvFileInput" type="file" accept=".csv,.txt,.tsv,.xls" class="hidden" />
+          </div>
+          <textarea id="csvInput" rows="6" class="input" placeholder="也可直接粘贴东方财富导出的 CSV 或制表符文本（含表头：成交日期,证券代码,证券名称,买卖标志,成交价格,成交数量,佣金,印花税,过户费,成交编号,状态）"></textarea>
+          <div style="margin-top:10px;display:flex;gap:10px;align-items:center;">
+            <button id="btnImportCsv" class="btn btn-primary">解析并导入台账</button>
+            <span id="importMsg" class="muted"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>手动校准持仓与可用现金</h2>
+          </div>
+          <form id="holdingEditForm" class="form-grid">
+            <label>选择标的
+              <select id="heCode" class="input"></select>
+            </label>
+            <label>持仓股数
+              <input id="heShares" type="number" step="100" class="input" />
+            </label>
+            <label>持仓成本价（元）
+              <input id="heCost" type="number" step="0.001" class="input" />
+            </label>
+            <label>可用现金（元）
+              <input id="heCash" type="number" step="0.01" class="input" />
+            </label>
+            <button type="submit" class="btn btn-primary full-span">保存持仓校准</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:16px">
+        <div class="card-header">
+          <h2>成交与委托台账（支持一键标注：计划内 / 计划外 / 未标注）</h2>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>日期</th>
+                <th>股票</th>
+                <th>方向 / 状态</th>
+                <th>价格 × 数量</th>
+                <th>费用</th>
+                <th>盈亏</th>
+                <th>纪律标签</th>
+                <th>备注</th>
+              </tr>
+            </thead>
+            <tbody id="journalBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6: 每日收盘复盘 -->
+    <section id="tab-review" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <h2>每日收盘复盘与明日盘前计划草案</h2>
+          <div style="display:flex;gap:8px;">
+            <button id="btnGenReview" class="btn btn-primary">生成并保存今日复盘报告</button>
+          </div>
+        </div>
+        <div id="reviewSummaryBox" class="result-box">
+          点击「生成并保存今日复盘报告」，系统将自动对比今日主动交易 vs 持股不动、审计纪律违规成本、生成明日盘前计划草案，并导出本地 Markdown 文件。
+        </div>
+        <div id="reviewDraftsWrap" style="margin-top:14px;"></div>
+        <pre id="reviewMarkdownPre" class="md-preview hidden"></pre>
+      </div>
+    </section>
+
+    <!-- TAB 7: 费率与模型设置 -->
+    <section id="tab-settings" class="tab-panel">
+      <div class="split-2">
+        <div class="card">
+          <div class="card-header">
+            <h2>交易费率校准（按东方财富交割单设置）</h2>
+          </div>
+          <form id="feeSettingsForm" class="form-grid">
+            <label>佣金费率（万 2.5 = 0.00025）
+              <input id="setCommRate" type="number" step="0.00001" class="input" />
+            </label>
+            <label>单笔最低佣金（元，免五填 0）
+              <input id="setMinComm" type="number" step="0.5" class="input" />
+            </label>
+            <label>印花税（仅卖出，0.05% = 0.0005）
+              <input id="setStamp" type="number" step="0.0001" class="input" />
+            </label>
+            <label>过户费（双向，0.001% = 0.00001）
+              <input id="setTransfer" type="number" step="0.00001" class="input" />
+            </label>
+            <label>回测滑点（bps，5 = 0.05%）
+              <input id="setSlippage" type="number" step="1" class="input" />
+            </label>
+            <button type="submit" class="btn btn-primary full-span">保存费率设置</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>C 方案 AI 模型分层接口（选填，留空免费本地运行）</h2>
+            <span id="llmModeBadge" class="badge badge-info">内置免费本地引擎</span>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
+            <span class="muted">一键填入常用接口：</span>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="applyLlmPreset('deepseek')">DeepSeek（推荐）</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="applyLlmPreset('qwen')">通义千问 Qwen</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="applyLlmPreset('glm')">智谱 GLM</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="applyLlmPreset('openai')">OpenAI</button>
+          </div>
+          <form id="routerSettingsForm" class="form-grid">
+            <label class="full-span">行情过期暂停提醒阈值（秒）
+              <input id="setStaleSec" type="number" step="10" class="input" />
+            </label>
+            <label>Layer 2 轻量模型 Base URL
+              <input id="setL2Url" type="text" placeholder="如 https://api.deepseek.com/v1" class="input" />
+            </label>
+            <label>Layer 2 模型名
+              <input id="setL2Model" type="text" placeholder="deepseek-chat" class="input" />
+            </label>
+            <label class="full-span">Layer 2 API Key（留空保持不变）
+              <input id="setL2Key" type="password" placeholder="sk-..." class="input" />
+            </label>
+            <label>Layer 3 强模型 Base URL
+              <input id="setL3Url" type="text" placeholder="如 https://api.deepseek.com/v1" class="input" />
+            </label>
+            <label>Layer 3 模型名
+              <input id="setL3Model" type="text" placeholder="deepseek-reasoner" class="input" />
+            </label>
+            <label class="full-span">Layer 3 API Key（留空保持不变，可填与 Layer 2 相同的 Key）
+              <input id="setL3Key" type="password" placeholder="sk-..." class="input" />
+            </label>
+            <div class="full-span" style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="submit" class="btn btn-primary" style="flex:1">保存模型与风控设置</button>
+              <button type="button" id="btnTestL2" class="btn btn-ghost">测试 Layer 2 连接</button>
+              <button type="button" id="btnTestL3" class="btn btn-ghost">测试 Layer 3 连接</button>
+            </div>
+          </form>
+          <div id="llmTestResult" class="muted" style="margin-top:8px;min-height:18px"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toastContainer" class="toast-container"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

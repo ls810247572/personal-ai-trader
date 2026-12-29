@@ -1,0 +1,6 @@
+# 本地运行产生的个人持仓、行情缓存与复盘报告，严禁提交到仓库
+data/
+reports/
+*.log
+.DS_Store
+node_modules/

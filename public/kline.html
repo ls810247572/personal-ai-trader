@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>全屏看盘 · 分时做 T + K 线买卖点终端</title>
+  <link rel="stylesheet" href="/kline.css" />
+</head>
+<body>
+  <header class="k-topbar">
+    <div class="k-stock-head">
+      <a href="/" class="btn-back" title="返回综合工作台">← 工作台</a>
+      <a id="btnOpenF10" href="/f10.html" class="btn-back" title="进入自选股 F10 财务与股东金融分析页">F10</a>
+      <div class="k-stock-title">
+        <strong id="topStockName">加载中...</strong>
+        <span id="topStockCode" class="muted"></span>
+      </div>
+      <div class="k-live-price">
+        <span id="topPrice" class="price-big">--</span>
+        <span id="topChange" class="change-big">--</span>
+      </div>
+      <span id="topIntradayAction" class="badge badge-info" title="当日分时做T信号">--</span>
+      <span id="topAction" class="badge badge-info" title="分钟/日K线辅助共振">--</span>
+    </div>
+
+    <div class="k-toolbar">
+      <div class="seg-group" id="viewModeGroup">
+        <button class="seg active" data-mode="split">⚡ 同屏</button>
+        <button class="seg" data-mode="intraday">📉 分时做T</button>
+        <button class="seg" data-mode="kline">📈 K线买卖点</button>
+      </div>
+      <select id="klinePeriodSelect" class="sel" title="切换分钟 K 线或日 K 线">
+        <option value="1m">1分钟 K线</option>
+        <option value="5m" selected>5分钟 K线(做T)</option>
+        <option value="15m">15分钟 K线</option>
+        <option value="30m">30分钟 K线</option>
+        <option value="60m">60分钟 K线</option>
+        <option value="1d">日 K线(60日)</option>
+      </select>
+      <select id="autoSecSelect" class="sel" title="自动刷新频率（A股Level-1最快3秒一帧）">
+        <option value="3" selected>实时 3秒</option>
+        <option value="5">5秒</option>
+        <option value="10">10秒</option>
+        <option value="30">30秒</option>
+        <option value="0">暂停</option>
+      </select>
+      <button id="btnSoundToggle" class="btn-ghost" title="开启或关闭盘中中文语音播报提醒">🔊 语音开</button>
+      <button id="btnSoundTest" class="btn-ghost" title="试听中文语音播报（股票名称+买入/卖出提示）">试听播报</button>
+      <button id="btnManualRefresh" class="btn-pri">刷新</button>
+      <span id="liveStatusPill" class="badge badge-ok">连接中...</span>
+    </div>
+  </header>
+
+  <div class="k-shell">
+    <!-- 左侧：早盘做 T 雷达 Top 3 + 9 只持仓 + 自选股管理 -->
+    <aside class="k-sidebar">
+      <div class="side-section radar-section">
+        <div class="side-title" id="radarSideTitle">📡 今日做 T 雷达 Top 3</div>
+        <div id="radarTop3List" class="radar-list">
+          <div class="muted" style="font-size:11px;padding:4px">计算早盘与振幅排名中...</div>
+        </div>
+      </div>
+
+      <div class="side-section">
+        <div class="side-title">我的持仓</div>
+        <div id="holdingsList" class="stock-list"></div>
+      </div>
+
+      <div class="side-section">
+        <div class="side-title">⭐ 自选股（任意 A 股）</div>
+        <form id="addWatchlistForm" class="add-wl-form">
+          <input id="wlCodeInput" type="text" maxlength="6" placeholder="输入6位代码如 600519" class="wl-input" />
+          <button type="submit" class="btn-add">添加</button>
+        </form>
+        <div id="wlError" class="wl-err"></div>
+        <div id="watchlistList" class="stock-list"></div>
+      </div>
+    </aside>
+
+    <!-- 中间：大视野分时图 + 日 K 线图 -->
+    <main class="k-stage mode-split" id="chartStage">
+      <section class="chart-pane" id="paneIntraday">
+        <div class="pane-head">
+          <div class="pane-title">📉 当日分时做 T 买卖点（蓝现价 · 黄均价 · 红卖T区 · 绿买T区）</div>
+          <div id="intradaySourceTag" class="muted"></div>
+        </div>
+        <div id="intradayHoverBar" class="hover-hud">移动鼠标查看每分钟价格、均价线偏离与分时做T信号</div>
+        <div id="intradayChartBox" class="svg-host"></div>
+      </section>
+
+      <section class="chart-pane" id="paneKline">
+        <div class="pane-head">
+          <div class="pane-title" id="klinePaneTitle">📈 日线 K 线与多因子买卖区间（红带=卖区 · 绿带=买/回补区 · 卖/买=历史高分信号）</div>
+          <div id="klineExtraTag" class="muted"></div>
+        </div>
+        <div id="klineHoverBar" class="hover-hud">移动鼠标查看当日开/高/低/收、MA5/10/20与历史信号</div>
+        <div id="klineChartBox" class="svg-host"></div>
+      </section>
+    </main>
+
+    <!-- 右侧：当日分时做 T 主力诊断 + K 线辅助共振 -->
+    <aside class="k-drawer">
+      <div class="drawer-card drawer-primary">
+        <div class="drawer-head">⚡ 当日分时做 T 买卖点（主力）</div>
+        <div id="intradayPanelBody"></div>
+      </div>
+
+      <div class="drawer-card">
+        <div class="drawer-head" id="klinePlanHeader">🎯 5分钟 K 线辅助共振</div>
+        <div id="klinePlanBody"></div>
+      </div>
+
+      <div class="drawer-card">
+        <div class="drawer-head">🔍 分时 & K 线 5 因子打分依据</div>
+        <div id="factorPanelBody"></div>
+      </div>
+    </aside>
+  </div>
+
+  <div id="kToastWrap" class="k-toast-wrap"></div>
+  <script src="/kline.js"></script>
+</body>
+</html>

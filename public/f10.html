@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>自选股 F10 基本面与金融影响深度分析</title>
+  <link rel="stylesheet" href="/f10.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">F10</div>
+      <div>
+        <h1>自选股 F10 基本面深度分析 <span class="tag-pill">财务 · 股东 · 金融定价影响</span></h1>
+        <p class="subtitle">直连上市公司最新财报、十大流通股东、股东户数、融资融券与限售解禁，输出机构视角影响研判</p>
+      </div>
+    </div>
+    <div class="nav-actions">
+      <span id="f10StatusBadge" class="badge badge-ok">就绪</span>
+      <button id="btnRefreshF10" class="btn btn-pri">🔄 强制刷新最新财报</button>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <a href="/" class="tab">← 返回综合工作台</a>
+    <a id="navKlineLink" href="/kline.html" class="tab">⚡ 分时做 T + K 线看盘</a>
+    <span class="tab active">🏢 自选股 F10 深度分析</span>
+  </nav>
+
+  <div class="f10-layout">
+    <!-- 左侧：自选股核心列表 + 持仓对比 -->
+    <aside class="f10-sidebar">
+      <div class="side-block wl-block">
+        <div class="side-head">
+          <span>⭐ 我的自选股（主分析池）</span>
+          <span id="wlCountPill" class="badge badge-info">0只</span>
+        </div>
+        <form id="f10AddForm" class="add-form">
+          <input id="f10CodeInput" type="text" maxlength="6" placeholder="输入6位代码加入自选并分析" class="f10-input" />
+          <button type="submit" class="btn btn-pri btn-sm">加入</button>
+        </form>
+        <div id="f10AddErr" class="err-msg"></div>
+        <div id="f10Watchlist" class="stock-list"></div>
+      </div>
+
+      <div class="side-block">
+        <div class="side-head">
+          <span>📋 我的持仓（快捷对比）</span>
+        </div>
+        <div id="f10Holdings" class="stock-list"></div>
+      </div>
+    </aside>
+
+    <!-- 右侧：F10 投研主工作区 -->
+    <main class="f10-main" id="f10Main">
+      <div class="loading-box">正在拉取最新 F10 财报、股东与估值数据，请稍候...</div>
+    </main>
+  </div>
+
+  <script src="/f10.js"></script>
+</body>
+</html>
