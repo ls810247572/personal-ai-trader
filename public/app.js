@@ -51,15 +51,212 @@ function showToast(title, body, high = false) {
   }
 }
 
+let preMarketReportCache = null;
+
+function activateTab(tabName) {
+  const btn = document.querySelector(`#mainTabs .tab[data-tab="${tabName}"]`);
+  const panel = document.getElementById(`tab-${tabName}`);
+  if (!btn || !panel) return;
+  document.querySelectorAll('#mainTabs .tab[data-tab]').forEach((b) => b.classList.remove('active'));
+  document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+  btn.classList.add('active');
+  panel.classList.add('active');
+  if (tabName === 'premarket' && !preMarketReportCache) {
+    loadPreMarketReport(false);
+  }
+}
+
 function setupTabs() {
-  document.querySelectorAll('#mainTabs .tab').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('#mainTabs .tab').forEach((b) => b.classList.remove('active'));
-      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
-      btn.classList.add('active');
-      document.getElementById(`tab-${btn.dataset.tab}`).classList.add('active');
-    });
+  document.querySelectorAll('#mainTabs .tab[data-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => activateTab(btn.dataset.tab));
   });
+}
+
+function badgeToneCls(tone) {
+  return `badge ${tone === 'ok' ? 'badge-ok' : tone === 'danger' ? 'badge-danger' : tone === 'warn' ? 'badge-warn' : 'badge-info'}`;
+}
+
+function renderPreMarketTab(report) {
+  preMarketReportCache = report;
+  const env = report.macroEnv || {};
+  const tv = env.turnover || {};
+  const sent = env.sentiment || {};
+  const idx = env.indices || {};
+
+  const titleEl = document.getElementById('pmTitle');
+  if (titleEl) {
+    titleEl.textContent = `🌅 ${report.targetLabel || '每日盘前多维推演'}（基准收盘日：${report.refTradeDate || '--'}）`;
+  }
+
+  const macroBox = document.getElementById('premarketMacroBox');
+  if (macroBox) {
+    const tvVal = tv.hasRealAmount ? `${(tv.totalYi / 10000).toFixed(2)} 万亿` : `${tv.changePct >= 0 ? '+' : ''}${tv.changePct}%`;
+    const tvSub = tv.hasRealAmount
+      ? `前日 ${tv.totalYi.toFixed(0)} 亿 · 较前日 ${tv.deltaYi >= 0 ? '+' : ''}${tv.deltaYi.toFixed(0)} 亿 (${tv.changePct >= 0 ? '+' : ''}${tv.changePct}%) · 5日均量比 ${tv.vsMa5Ratio}`
+      : `两市量能变化：${tv.label || '--'}`;
+    const idxLine = [idx.sh, idx.sz, idx.cy]
+      .filter(Boolean)
+      .map((x) => `${x.name.slice(0, 2)} ${x.close} (${x.changePct >= 0 ? '+' : ''}${x.changePct}%·${x.trendLabel})`)
+      .join(' ｜ ');
+    const hotStr = (sent.hotSectors || []).length
+      ? sent.hotSectors.map((s) => `${s.name}(${s.count})`).join(' · ')
+      : '暂无集中热点';
+
+    macroBox.innerHTML = `
+      <div class="pm-macro-top">
+        <div>
+          <span class="${badgeToneCls(env.regimeTone)}" style="font-size:13px;padding:4px 10px">${env.regimeLabel || '--'}</span>
+          <span class="muted" style="margin-left:8px;font-size:12px">大盘综合环境得分：<strong>${env.score ?? '--'} / 100</strong></span>
+        </div>
+        <div class="muted" style="font-size:12px">生成于 ${new Date(report.generatedAt).toLocaleTimeString('zh-CN')}</div>
+      </div>
+      <div class="pm-kpi-grid">
+        <div class="pm-kpi">
+          <div class="pm-kpi-label">前一日两市成交额与量能</div>
+          <div class="pm-kpi-val ${tv.changePct >= 0 ? 'up' : 'down'}">${tvVal}</div>
+          <div class="pm-kpi-sub">${tvSub}</div>
+        </div>
+        <div class="pm-kpi">
+          <div class="pm-kpi-label">前一日全市场情绪温度</div>
+          <div class="pm-kpi-val">${sent.label || '--'}</div>
+          <div class="pm-kpi-sub">涨停 <strong class="up">${sent.limitUpCount ?? '--'}</strong> · 跌停 <strong class="down">${sent.limitDownCount ?? '--'}</strong> · 炸板率 <strong>${sent.blownRatePct ?? '--'}%</strong> · 最高 ${sent.maxBoardHeight ?? '--'} 板</div>
+        </div>
+        <div class="pm-kpi">
+          <div class="pm-kpi-label">核心指数技术位置</div>
+          <div class="pm-kpi-val" style="font-size:14px">${idx.sh ? `上证 ${idx.sh.close} (${idx.sh.trendLabel})` : '--'}</div>
+          <div class="pm-kpi-sub">${idxLine || '--'}</div>
+        </div>
+        <div class="pm-kpi">
+          <div class="pm-kpi-label">昨日资金主线热点</div>
+          <div class="pm-kpi-val" style="font-size:14px">${sent.hotSectors?.[0]?.name || '轮动分散'}</div>
+          <div class="pm-kpi-sub">${hotStr}</div>
+        </div>
+      </div>
+      <div class="pm-drivers">
+        <div>
+          <strong style="color:#7dd3fc">📊 次日走势推演与做 T 总方针</strong>
+          <div style="margin-top:3px">• <strong>推演判断</strong>：${env.nextDayExpectation || '--'}</div>
+          <div>• <strong>总操作纪律</strong>：${env.tGuidance || '--'}</div>
+        </div>
+        <div>
+          <strong style="color:#fcd34d">🔍 大盘定调量化依据</strong>
+          ${(env.drivers || []).map((d) => `<div>• ${d}</div>`).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  const grid = document.getElementById('premarketPlansGrid');
+  if (!grid) return;
+  const plans = report.plans || [];
+  if (!plans.length) {
+    grid.innerHTML = '<div class="card muted">暂无持仓或自选股可推演</div>';
+    return;
+  }
+
+  grid.innerHTML = plans
+    .map((p) => {
+      const biasBadge = badgeToneCls(p.biasTone === 'sell' ? 'danger' : p.biasTone === 'buy' ? 'ok' : p.biasTone === 'warn' ? 'warn' : 'info');
+      return `<div class="pm-card ${!p.allowForwardT ? 'risk-lock' : ''}">
+        <div class="pm-card-head">
+          <div>
+            <strong style="font-size:15px">${p.name}</strong>
+            <span class="muted" style="margin-left:4px">${p.code}</span>
+            ${p.focusT ? '<span class="badge badge-warn" style="margin-left:6px;font-size:10.5px">重点做T</span>' : ''}
+            <div class="muted" style="font-size:11.5px;margin-top:2px">基准昨收 ${p.refClose.toFixed(2)}（${p.refDate || '--'}）· 预期日波幅(ATR) ${p.expectedAmpPct}% · 建议 ${p.suggestShares} 股</div>
+          </div>
+          <span class="${biasBadge}">${p.biasLabel}</span>
+        </div>
+
+        <div class="pm-zones">
+          <div class="pm-zone-box">
+            <span class="muted">反T参考卖区</span>
+            <strong class="up">${p.zones.sellZoneLow.toFixed(2)}~${p.zones.sellZoneHigh.toFixed(2)}</strong>
+          </div>
+          <div class="pm-zone-box">
+            <span class="muted">${p.allowForwardT ? '正T/接回买区' : '仅回补区(禁正T)'}</span>
+            <strong class="down">${p.zones.buyZoneLow.toFixed(2)}~${p.zones.buyZoneHigh.toFixed(2)}</strong>
+          </div>
+          <div class="pm-zone-box">
+            <span class="muted">防守止损线</span>
+            <strong style="color:#fcd34d">${p.zones.defenseStop.toFixed(2)}</strong>
+          </div>
+          <div class="pm-zone-box">
+            <span class="muted">扣费预估净赚</span>
+            <strong class="${p.estNetProfit > 0 ? 'up' : 'down'}">${p.estNetProfit >= 0 ? '+' : ''}${p.estNetProfit.toFixed(2)}元</strong>
+          </div>
+        </div>
+
+        <div class="pm-dims">
+          ${(p.dimensions || [])
+            .map(
+              (d) => `<div class="pm-dim">
+                <div class="muted" style="font-size:10.5px">${d.name}</div>
+                <div style="margin-top:1px">${d.text}</div>
+              </div>`
+            )
+            .join('')}
+        </div>
+
+        <div class="pm-scenarios">
+          ${(p.scenarios || [])
+            .map(
+              (sc) => `<div class="pm-sc ${sc.tone}">
+                <div class="pm-sc-head"><span>${sc.title}</span><span>${sc.zone}</span></div>
+                <div>${sc.action}</div>
+              </div>`
+            )
+            .join('')}
+        </div>
+
+        <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:2px">
+          <button type="button" class="btn btn-ghost btn-sm" onclick="fillCalcFromPreMarket('${p.code}', ${p.zones.sellZoneLow}, ${p.zones.buyZoneHigh}, ${p.suggestShares})">🧮 填入做T测算器</button>
+          <a href="/f10.html?code=${p.code}" class="btn btn-ghost btn-sm" style="text-decoration:none">🏢 查 F10</a>
+          <a href="/kline.html?code=${p.code}" class="btn btn-primary btn-sm" style="text-decoration:none">⚡ 进分时盯盘</a>
+        </div>
+      </div>`;
+    })
+    .join('');
+}
+
+window.fillCalcFromPreMarket = async (code, sellPrice, buyPrice, shares) => {
+  activateTab('tbacktest');
+  const sel = document.getElementById('tCalcCode');
+  const shInput = document.getElementById('tCalcShares');
+  const sellInput = document.getElementById('tCalcSell');
+  const buyInput = document.getElementById('tCalcBuy');
+  if (sel) sel.value = code;
+  if (shInput) shInput.value = shares || 300;
+  if (sellInput) sellInput.value = Number(sellPrice).toFixed(2);
+  if (buyInput) buyInput.value = Number(buyPrice).toFixed(2);
+  syncShareChipActive();
+  await runTCalc();
+  showToast('已填入盘前参考区间', `${code} 卖 ${Number(sellPrice).toFixed(2)} / 买 ${Number(buyPrice).toFixed(2)}（${shares}股）`);
+};
+
+async function loadPreMarketReport(forceRefresh = false) {
+  const btn = document.getElementById('btnRefreshPremarket');
+  const macroBox = document.getElementById('premarketMacroBox');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '正在拉取大盘量能、情绪与个股 F10...';
+  }
+  try {
+    const report = await api(`/api/premarket${forceRefresh ? '?refresh=1' : ''}`);
+    renderPreMarketTab(report);
+    if (forceRefresh) {
+      showToast('盘前推演已更新', `基于 ${report.refTradeDate} 收盘数据，大盘定调：${report.macroEnv?.regimeLabel || ''}`);
+    }
+  } catch (err) {
+    if (macroBox) {
+      macroBox.innerHTML = `<div class="up" style="padding:12px">❌ 盘前推演加载失败：${err.message}</div>`;
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🔄 刷新大盘量能与盘前推演';
+    }
+  }
 }
 
 function populateSelects(state) {
@@ -1360,6 +1557,10 @@ async function init() {
   };
   document.getElementById('btnTestL2')?.addEventListener('click', () => testLlmLayer('layer2'));
   document.getElementById('btnTestL3')?.addEventListener('click', () => testLlmLayer('layer3'));
+  document.getElementById('btnRefreshPremarket')?.addEventListener('click', () => loadPreMarketReport(true));
+  if (window.location.hash === '#premarket') {
+    activateTab('premarket');
+  }
 }
 
 init().catch((err) => {

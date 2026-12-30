@@ -27,6 +27,12 @@ import {
   computeBuySellPlan,
 } from './core/signals.js';
 import { analyzeF10Impact, fetchStockF10 } from './core/f10.js';
+import {
+  analyzeMarketEnvironment,
+  buildPreMarketPlan,
+  fetchMarketMacroContext,
+  generatePreMarketReport,
+} from './core/premarket.js';
 import { generateDailyReview, saveReviewReport } from './core/review.js';
 import { loadStore, saveStore, STORE_FILE } from './store.js';
 
@@ -105,6 +111,7 @@ function sanitizeRouterConfig(cfg) {
 
 export function createRequestHandler({ storePath = STORE_FILE } = {}) {
   let state = loadStore(storePath);
+  const premarketMem = new Map();
 
   function readCachedDailyBars(code) {
     try {
@@ -636,6 +643,73 @@ export function createRequestHandler({ storePath = STORE_FILE } = {}) {
         );
         const items = settled.filter((r) => r.status === 'fulfilled' && r.value).map((r) => r.value);
         return sendJson(res, 200, { count: items.length, items });
+      }
+
+      if (pathname === '/api/premarket' && req.method === 'GET') {
+        const forceRefresh = url.searchParams.get('refresh') === '1';
+        const singleCodeRaw = url.searchParams.get('code');
+        if (singleCodeRaw) {
+          const code = String(singleCodeRaw).replace(/\D/g, '').padStart(6, '0');
+          const cacheKey = `pm_one_${code}`;
+          const hit = premarketMem.get(cacheKey);
+          if (!forceRefresh && hit && Date.now() < hit.expiresAt) {
+            return sendJson(res, 200, hit.data);
+          }
+          const macro = await fetchMarketMacroContext({ forceRefresh });
+          const macroEnv = analyzeMarketEnvironment(macro);
+          const holding =
+            state.holdings.find((h) => h.code === code) ||
+            (state.watchlist || []).find((w) => w.code === code) || {
+              code,
+              name: code,
+              shares: 300,
+              costPrice: 0,
+              prevClose: 0,
+            };
+          const [kRes, f10Res] = await Promise.allSettled([
+            fetchHistoricalKlines(code, '1d', 60),
+            fetchStockF10(code, { forceRefresh: false }).then((raw) => analyzeF10Impact(raw)),
+          ]);
+          const dailyBars = kRes.status === 'fulfilled' ? kRes.value?.bars || [] : [];
+          const f10Analysis = f10Res.status === 'fulfilled' ? f10Res.value : null;
+          const plan = buildPreMarketPlan({
+            holding: {
+              ...holding,
+              name: f10Analysis?.name || holding.name || code,
+            },
+            dailyBars,
+            macroEnv,
+            f10Analysis,
+            feeConfig: state.feeConfig,
+            todayStr: macro.todayDate,
+            isAfterClose: macro.isAfterClose,
+          });
+          const data = { generatedAt: new Date().toISOString(), targetLabel: macro.targetLabel, refTradeDate: macro.refTradeDate, macroEnv, plan };
+          premarketMem.set(cacheKey, { data, expiresAt: Date.now() + 15 * 60 * 1000 });
+          return sendJson(res, 200, data);
+        }
+
+        const fullKey = `pm_all_${state.holdings.map((h) => h.code).join(',')}`;
+        const hitAll = premarketMem.get(fullKey);
+        if (!forceRefresh && hitAll && Date.now() < hitAll.expiresAt) {
+          return sendJson(res, 200, hitAll.data);
+        }
+        const report = await generatePreMarketReport({
+          holdings: state.holdings,
+          watchlist: state.watchlist || [],
+          feeConfig: state.feeConfig,
+          fetchF10Fn: fetchStockF10,
+          analyzeF10Fn: analyzeF10Impact,
+          forceRefresh,
+        });
+        premarketMem.set(fullKey, { data: report, expiresAt: Date.now() + 15 * 60 * 1000 });
+        for (const p of report.plans || []) {
+          premarketMem.set(`pm_one_${p.code}`, {
+            data: { generatedAt: report.generatedAt, targetLabel: report.targetLabel, refTradeDate: report.refTradeDate, macroEnv: report.macroEnv, plan: p },
+            expiresAt: Date.now() + 15 * 60 * 1000,
+          });
+        }
+        return sendJson(res, 200, report);
       }
 
       if (pathname.startsWith('/api/f10/') && req.method === 'GET') {

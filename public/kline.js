@@ -9,7 +9,64 @@ let nextSec = 3;
 let loadSeq = 0;
 let activeSwitchCtrl = null;
 let preloadStarted = false;
-const clientCache = new Map(); // 前端秒切缓存（预热 + 点过的股票 0ms 秒切）
+const clientCache = new Map();
+const preMarketCache = new Map();
+
+function renderPreMarketDrawer(data) {
+  const box = document.getElementById('preMarketDrawerBody');
+  if (!box) return;
+  if (!data || !data.plan) {
+    box.innerHTML = '<div class="muted" style="font-size:11.5px">暂无盘前推演数据</div>';
+    return;
+  }
+  const env = data.macroEnv || {};
+  const p = data.plan;
+  const tv = env.turnover || {};
+  const sent = env.sentiment || {};
+  const toneCls = p.biasTone === 'sell' ? 'sell' : p.biasTone === 'buy' ? 'buy' : p.biasTone === 'warn' ? 'warn' : 'wait';
+  const tvStr = tv.hasRealAmount ? `两市 ${Number(tv.totalYi || 0).toFixed(0)}亿(${tv.changePct >= 0 ? '+' : ''}${tv.changePct}%)` : `量能 ${tv.label || '--'}`;
+  const sentStr = sent.limitUpCount != null ? `涨停${sent.limitUpCount}/跌停${sent.limitDownCount}·炸板${sent.blownRatePct}%` : '';
+
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px">
+      <span class="action-pill ${toneCls}" style="font-size:11px;padding:2px 7px">${p.biasLabel}</span>
+      <span class="muted" style="font-size:10.5px">基于 ${data.refTradeDate || ''} 收盘</span>
+    </div>
+    <div style="font-size:11.5px;line-height:1.5;color:#cbd5e1;margin-bottom:6px">
+      <div><strong>大盘</strong>：${env.regimeLabel || '--'}（${env.score ?? '--'}分）</div>
+      <div class="muted" style="font-size:11px">${tvStr}${sentStr ? ` · ${sentStr}` : ''}</div>
+      <div><strong>昨K</strong>：${p.prevDayPattern?.patternLabel || '--'}（量比 ${p.prevDayPattern?.volRatio5 ?? '--'}）</div>
+      <div><strong>基本面</strong>：${p.f10?.summary || '--'}</div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:6px;font-size:11px">
+      <div style="background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.28);border-radius:6px;padding:4px 6px">
+        <div class="muted">盘前反T卖区</div>
+        <strong class="up">${p.zones.sellZoneLow.toFixed(2)}~${p.zones.sellZoneHigh.toFixed(2)}</strong>
+      </div>
+      <div style="background:rgba(34,197,94,0.1);border:1px solid rgba(34,197,94,0.28);border-radius:6px;padding:4px 6px">
+        <div class="muted">${p.allowForwardT ? '盘前买T/接回区' : '仅回补观察区(禁正T)'}</div>
+        <strong class="down">${p.zones.buyZoneLow.toFixed(2)}~${p.zones.buyZoneHigh.toFixed(2)}</strong>
+      </div>
+    </div>
+    ${p.riskFlags?.length ? `<div style="font-size:11px;color:#fcd34d;line-height:1.45">⚠️ ${p.riskFlags[0]}</div>` : ''}
+    <div style="margin-top:5px;text-align:right">
+      <a href="/#premarket" style="font-size:11px;color:#7dd3fc;text-decoration:none">查看全账户盘前 3 剧本详情 →</a>
+    </div>
+  `;
+}
+
+async function loadPreMarketForDrawer(code) {
+  const hit = preMarketCache.get(code);
+  if (hit && Date.now() - hit.ts < 15 * 60 * 1000) {
+    renderPreMarketDrawer(hit.data);
+    return;
+  }
+  try {
+    const data = await api(`/api/premarket?code=${code}`);
+    preMarketCache.set(code, { data, ts: Date.now() });
+    if (selectedCode === code) renderPreMarketDrawer(data);
+  } catch {}
+} // 前端秒切缓存（预热 + 点过的股票 0ms 秒切）
 
 // ==================== 盘中声音提醒与防重复告警引擎（Web Audio 零依赖） ====================
 let soundEnabled = localStorage.getItem('pat_sound_enabled') !== '0';
@@ -1054,6 +1111,7 @@ async function loadAllForSelected(refreshQuotes = false) {
 
   // 0) 0ms 乐观切换顶部标的名称与现价
   applyInstantHeader(reqCode);
+  loadPreMarketForDrawer(reqCode);
 
   // 1) 若浏览器已有该股缓存，0ms 立即切换分时+K线+右侧决策面板！
   const bundleKey = `bundle_${reqCode}_${reqPeriod}`;
