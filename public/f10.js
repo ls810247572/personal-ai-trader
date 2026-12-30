@@ -48,8 +48,47 @@ function toneCls(tone) {
   return `badge ${tone === 'ok' ? 'badge-ok' : tone === 'warn' ? 'badge-warn' : tone === 'danger' ? 'badge-danger' : 'badge-info'}`;
 }
 
+const IS_CLOUD_HOST = !['127.0.0.1', 'localhost'].includes(window.location.hostname);
+
+function readLsJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function getRemovedHoldingsSet() {
+  return new Set(IS_CLOUD_HOST ? readLsJson('pat_removed_holdings', []) : []);
+}
+
+function getRemovedWatchlistSet() {
+  return new Set(IS_CLOUD_HOST ? readLsJson('pat_removed_watchlist', []) : []);
+}
+
+function applyLocalOverrides(state) {
+  if (!state || !IS_CLOUD_HOST) return state;
+  const rmH = getRemovedHoldingsSet();
+  const rmW = getRemovedWatchlistSet();
+  const customWl = readLsJson('pat_local_watchlist', []);
+  const holdings = (state.holdings || []).filter((h) => !rmH.has(h.code));
+  const buySellPlans = (state.buySellPlans || []).filter((p) => !rmH.has(p.code));
+  const wlMap = new Map();
+  for (const w of state.watchlist || []) {
+    if (!rmW.has(w.code)) wlMap.set(w.code, w);
+  }
+  for (const w of customWl) {
+    if (!rmW.has(w.code) && !holdings.some((h) => h.code === w.code)) {
+      wlMap.set(w.code, w);
+    }
+  }
+  return { ...state, holdings, buySellPlans, watchlist: [...wlMap.values()] };
+}
+
 function renderSidebar() {
-  const wl = appState?.watchlist || [];
+  const effective = applyLocalOverrides(appState);
+  const wl = effective?.watchlist || [];
   document.getElementById('wlCountPill').textContent = `${wl.length}只`;
   const wlBox = document.getElementById('f10Watchlist');
 
@@ -75,18 +114,23 @@ function renderSidebar() {
       .join('');
   }
 
-  const holdings = appState?.buySellPlans || appState?.holdings || [];
-  document.getElementById('f10Holdings').innerHTML = holdings
-    .map(
-      (h) => `<div class="s-item ${h.code === selectedCode ? 'active' : ''}" onclick="selectF10Stock('${h.code}')">
-        <div class="s-left">
-          <div class="s-name"><span>${h.name}</span><span class="muted">${h.code}</span></div>
-          <div class="s-sub">现价 <strong class="${colorCls(h.changePct)}">${Number(h.currentPrice || h.prevClose).toFixed(2)}</strong> ${h.changePct != null ? `<span class="${colorCls(h.changePct)}">${fmtSigned(h.changePct, '%')}</span>` : ''}</div>
-        </div>
-        <span class="muted" style="font-size:11px">查F10</span>
-      </div>`
-    )
-    .join('');
+  const holdings = effective?.buySellPlans || effective?.holdings || [];
+  const holdBox = document.getElementById('f10Holdings');
+  if (!holdings.length) {
+    holdBox.innerHTML = '<div class="muted" style="padding:6px 2px">暂无持仓股票</div>';
+  } else {
+    holdBox.innerHTML = holdings
+      .map(
+        (h) => `<div class="s-item ${h.code === selectedCode ? 'active' : ''}" onclick="selectF10Stock('${h.code}')">
+          <div class="s-left">
+            <div class="s-name"><span>${h.name}</span><span class="muted">${h.code}</span></div>
+            <div class="s-sub">现价 <strong class="${colorCls(h.changePct)}">${Number(h.currentPrice || h.prevClose).toFixed(2)}</strong> ${h.changePct != null ? `<span class="${colorCls(h.changePct)}">${fmtSigned(h.changePct, '%')}</span>` : ''}</div>
+          </div>
+          <button class="btn-del" title="删除该股" onclick="event.stopPropagation(); deleteHoldingStock('${h.code}')">×</button>
+        </div>`
+      )
+      .join('');
+  }
 }
 
 function drawFinancialSvg(series = []) {
@@ -524,13 +568,46 @@ async function loadF10Stock(code, forceRefresh = false) {
 window.selectF10Stock = (code) => loadF10Stock(code, false);
 
 window.quickAddWatch = async (code, name) => {
-  await api('/api/watchlist', { method: 'POST', body: JSON.stringify({ code, name }) });
+  const added = await api('/api/watchlist', { method: 'POST', body: JSON.stringify({ code, name }) });
+  if (IS_CLOUD_HOST) {
+    const rmW = getRemovedWatchlistSet();
+    rmW.delete(code);
+    localStorage.setItem('pat_removed_watchlist', JSON.stringify([...rmW]));
+    const customWl = readLsJson('pat_local_watchlist', []).filter((w) => w.code !== code);
+    customWl.push({ code, name: added?.item?.name || name || code, addedAt: new Date().toISOString() });
+    localStorage.setItem('pat_local_watchlist', JSON.stringify(customWl));
+  }
   await refreshAllLists(code);
 };
 
+window.deleteHoldingStock = async (code) => {
+  if (IS_CLOUD_HOST) {
+    const rm = getRemovedHoldingsSet();
+    rm.add(code);
+    localStorage.setItem('pat_removed_holdings', JSON.stringify([...rm]));
+  }
+  try {
+    await api(`/api/holdings/${code}`, { method: 'DELETE' });
+  } catch {}
+  const nextState = applyLocalOverrides(await api('/api/state'));
+  appState = nextState;
+  const nextDefault = nextState.watchlist?.[0]?.code || nextState.holdings?.[0]?.code || '';
+  if (selectedCode === code) selectedCode = nextDefault;
+  await refreshAllLists(selectedCode);
+};
+
 window.deleteWatchStock = async (code) => {
-  await api(`/api/watchlist/${code}`, { method: 'DELETE' });
-  const nextState = await api('/api/state');
+  if (IS_CLOUD_HOST) {
+    const rm = getRemovedWatchlistSet();
+    rm.add(code);
+    localStorage.setItem('pat_removed_watchlist', JSON.stringify([...rm]));
+    const customWl = readLsJson('pat_local_watchlist', []).filter((w) => w.code !== code);
+    localStorage.setItem('pat_local_watchlist', JSON.stringify(customWl));
+  }
+  try {
+    await api(`/api/watchlist/${code}`, { method: 'DELETE' });
+  } catch {}
+  const nextState = applyLocalOverrides(await api('/api/state'));
   appState = nextState;
   const nextDefault = nextState.watchlist?.[0]?.code || nextState.holdings?.[0]?.code || '';
   if (selectedCode === code) selectedCode = nextDefault;
@@ -538,7 +615,7 @@ window.deleteWatchStock = async (code) => {
 };
 
 async function refreshAllLists(targetCode = selectedCode) {
-  appState = await api('/api/state');
+  appState = applyLocalOverrides(await api('/api/state'));
   if (!targetCode) {
     targetCode = appState.watchlist?.[0]?.code || appState.holdings?.[0]?.code || '';
   }
@@ -566,7 +643,15 @@ document.getElementById('f10AddForm').addEventListener('submit', async (e) => {
     return;
   }
   try {
-    await api('/api/watchlist', { method: 'POST', body: JSON.stringify({ code }) });
+    const added = await api('/api/watchlist', { method: 'POST', body: JSON.stringify({ code }) });
+    if (IS_CLOUD_HOST) {
+      const rmW = getRemovedWatchlistSet();
+      rmW.delete(code);
+      localStorage.setItem('pat_removed_watchlist', JSON.stringify([...rmW]));
+      const customWl = readLsJson('pat_local_watchlist', []).filter((w) => w.code !== code);
+      customWl.push({ code, name: added?.item?.name || code, addedAt: new Date().toISOString() });
+      localStorage.setItem('pat_local_watchlist', JSON.stringify(customWl));
+    }
     input.value = '';
     selectedCode = code;
     await refreshAllLists(code);

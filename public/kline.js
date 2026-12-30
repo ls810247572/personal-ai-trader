@@ -198,7 +198,8 @@ function renderRadarSidebar(radar) {
   if (titleEl) {
     titleEl.textContent = radar.isMorningPrime ? '🔥 早盘雷达 Top 3 (9:25~9:45)' : '📡 今日做 T 雷达 Top 3';
   }
-  const top3 = radar.top3 || [];
+  const rmH = getRemovedHoldingsSet();
+  const top3 = (radar.top3 || []).filter((x) => !rmH.has(x.code));
   if (!top3.length) {
     listEl.innerHTML = '<div class="muted" style="font-size:11px;padding:3px">暂无可排名持仓</div>';
     return;
@@ -275,27 +276,74 @@ function fmtSigned(v, suffix = '') {
   return `${n > 0 ? '+' : ''}${n.toFixed(2)}${suffix}`;
 }
 
-function renderSidebar(state) {
-  const plans = state.buySellPlans || [];
-  document.getElementById('holdingsList').innerHTML = plans
-    .map(
-      (p) => `<div class="stock-row ${p.code === selectedCode ? 'active' : ''}" onclick="switchStock('${p.code}')">
-        <div class="row-left">
-          <span class="dot ${p.actionTone}"></span>
-          <div>
-            <div class="row-name">${p.name}</div>
-            <div class="row-code">${p.code} · ${p.regimeLabel}</div>
-          </div>
-        </div>
-        <div class="row-right">
-          <div class="row-price ${colorCls(p.changePct)}">${p.currentPrice.toFixed(2)}</div>
-          <div class="row-chg ${colorCls(p.changePct)}">${fmtSigned(p.changePct, '%')}</div>
-        </div>
-      </div>`
-    )
-    .join('');
+const IS_CLOUD_HOST = !['127.0.0.1', 'localhost'].includes(window.location.hostname);
 
-  const wl = state.watchlist || [];
+function readLsJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function getRemovedHoldingsSet() {
+  return new Set(IS_CLOUD_HOST ? readLsJson('pat_removed_holdings', []) : []);
+}
+
+function getRemovedWatchlistSet() {
+  return new Set(IS_CLOUD_HOST ? readLsJson('pat_removed_watchlist', []) : []);
+}
+
+function applyLocalOverrides(state) {
+  if (!state || !IS_CLOUD_HOST) return state;
+  const rmH = getRemovedHoldingsSet();
+  const rmW = getRemovedWatchlistSet();
+  const customWl = readLsJson('pat_local_watchlist', []);
+  const holdings = (state.holdings || []).filter((h) => !rmH.has(h.code));
+  const buySellPlans = (state.buySellPlans || []).filter((p) => !rmH.has(p.code));
+  const wlMap = new Map();
+  for (const w of state.watchlist || []) {
+    if (!rmW.has(w.code)) wlMap.set(w.code, w);
+  }
+  for (const w of customWl) {
+    if (!rmW.has(w.code) && !holdings.some((h) => h.code === w.code)) {
+      wlMap.set(w.code, w);
+    }
+  }
+  return { ...state, holdings, buySellPlans, watchlist: [...wlMap.values()] };
+}
+
+function renderSidebar(state) {
+  const effective = applyLocalOverrides(state);
+  const plans = effective.buySellPlans || [];
+  const holdingsBox = document.getElementById('holdingsList');
+  if (!plans.length) {
+    holdingsBox.innerHTML = '<div class="muted" style="padding:4px 2px">暂无持仓，可在下方「自选股」添加任意 6 位 A 股代码。</div>';
+  } else {
+    holdingsBox.innerHTML = plans
+      .map(
+        (p) => `<div class="stock-row ${p.code === selectedCode ? 'active' : ''}" onclick="switchStock('${p.code}')">
+          <div class="row-left">
+            <span class="dot ${p.actionTone}"></span>
+            <div>
+              <div class="row-name">${p.name}</div>
+              <div class="row-code">${p.code} · ${p.regimeLabel}</div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <div class="row-right">
+              <div class="row-price ${colorCls(p.changePct)}">${p.currentPrice.toFixed(2)}</div>
+              <div class="row-chg ${colorCls(p.changePct)}">${fmtSigned(p.changePct, '%')}</div>
+            </div>
+            <button class="btn-del" title="删除该股" onclick="event.stopPropagation(); removeHolding('${p.code}')">×</button>
+          </div>
+        </div>`
+      )
+      .join('');
+  }
+
+  const wl = effective.watchlist || [];
   const wlBox = document.getElementById('watchlistList');
   if (!wl.length) {
     wlBox.innerHTML = '<div class="muted" style="padding:4px 2px">暂无自选股，上方输入 6 位代码即可添加看分时与 K 线。</div>';
@@ -1110,11 +1158,51 @@ window.switchStock = (code) => {
   loadAllForSelected(false);
 };
 
+window.removeHolding = async (code) => {
+  if (IS_CLOUD_HOST) {
+    const rm = getRemovedHoldingsSet();
+    rm.add(code);
+    localStorage.setItem('pat_removed_holdings', JSON.stringify([...rm]));
+  }
+  try {
+    await api(`/api/holdings/${code}`, { method: 'DELETE' });
+  } catch {}
+  dashState = applyLocalOverrides(await api('/api/state'));
+  if (latestRadar?.top3) {
+    const rm = getRemovedHoldingsSet();
+    latestRadar = { ...latestRadar, top3: latestRadar.top3.filter((x) => !rm.has(x.code) && x.code !== code) };
+    renderRadarSidebar(latestRadar);
+  }
+  renderSidebar(dashState);
+  if (selectedCode === code) {
+    const nextCode = dashState.buySellPlans?.[0]?.code || dashState.watchlist?.[0]?.code || '';
+    if (nextCode) {
+      selectedCode = nextCode;
+      loadAllForSelected(false);
+    }
+  }
+};
+
 window.removeWatchlist = async (code) => {
-  await api(`/api/watchlist/${code}`, { method: 'DELETE' });
-  dashState = await api('/api/state');
-  if (selectedCode === code) selectedCode = '000001';
-  loadAllForSelected(false);
+  if (IS_CLOUD_HOST) {
+    const rm = getRemovedWatchlistSet();
+    rm.add(code);
+    localStorage.setItem('pat_removed_watchlist', JSON.stringify([...rm]));
+    const customWl = readLsJson('pat_local_watchlist', []).filter((w) => w.code !== code);
+    localStorage.setItem('pat_local_watchlist', JSON.stringify(customWl));
+  }
+  try {
+    await api(`/api/watchlist/${code}`, { method: 'DELETE' });
+  } catch {}
+  dashState = applyLocalOverrides(await api('/api/state'));
+  renderSidebar(dashState);
+  if (selectedCode === code) {
+    const nextCode = dashState.watchlist?.[0]?.code || dashState.buySellPlans?.[0]?.code || '';
+    if (nextCode) {
+      selectedCode = nextCode;
+      loadAllForSelected(false);
+    }
+  }
 };
 
 function setupEvents() {
@@ -1195,9 +1283,17 @@ function setupEvents() {
       return;
     }
     try {
-      await api('/api/watchlist', { method: 'POST', body: JSON.stringify({ code }) });
+      const added = await api('/api/watchlist', { method: 'POST', body: JSON.stringify({ code }) });
+      if (IS_CLOUD_HOST) {
+        const rmW = getRemovedWatchlistSet();
+        rmW.delete(code);
+        localStorage.setItem('pat_removed_watchlist', JSON.stringify([...rmW]));
+        const customWl = readLsJson('pat_local_watchlist', []).filter((w) => w.code !== code);
+        customWl.push({ code, name: added?.item?.name || code, addedAt: new Date().toISOString() });
+        localStorage.setItem('pat_local_watchlist', JSON.stringify(customWl));
+      }
       input.value = '';
-      dashState = await api('/api/state');
+      dashState = applyLocalOverrides(await api('/api/state'));
       selectedCode = code;
       renderSidebar(dashState);
       await loadAllForSelected(false);
@@ -1231,7 +1327,14 @@ setupEvents();
 // 首屏先秒出侧边栏 + 当前股，盘中 3 秒后再静默初始化全持仓扫盘，绝不与切股抢连接
 api('/api/state')
   .then((st) => {
-    dashState = st;
+    dashState = applyLocalOverrides(st);
+    const hasSelected =
+      (dashState.buySellPlans || []).some((p) => p.code === selectedCode) ||
+      (dashState.watchlist || []).some((w) => w.code === selectedCode);
+    if (!hasSelected) {
+      const fallback = dashState.buySellPlans?.[0]?.code || dashState.watchlist?.[0]?.code;
+      if (fallback) selectedCode = fallback;
+    }
     renderSidebar(dashState);
     applyInstantHeader(selectedCode);
     preloadSidebarStocks();

@@ -677,6 +677,13 @@ export function createRequestHandler({ storePath = STORE_FILE } = {}) {
         return sendJson(res, 200, { watchlist: state.watchlist });
       }
 
+      if (pathname.startsWith('/api/holdings/') && req.method === 'DELETE') {
+        const code = pathname.split('/').pop().replace(/\D/g, '').padStart(6, '0');
+        state.holdings = (state.holdings || []).filter((h) => h.code !== code);
+        saveStore(state, storePath);
+        return sendJson(res, 200, { holdings: state.holdings });
+      }
+
       if (pathname.startsWith('/api/kline/') && req.method === 'GET') {
         const code = pathname.split('/').pop().replace(/\D/g, '').padStart(6, '0');
         const rawPeriod = url.searchParams.get('period') || '1d';
