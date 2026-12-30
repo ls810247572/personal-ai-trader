@@ -622,7 +622,12 @@ async function refreshAllLists(targetCode = selectedCode) {
   renderSidebar();
   if (targetCode) await loadF10Stock(targetCode, false);
   try {
-    const ov = await api('/api/f10/watchlist-overview');
+    let qs = '';
+    if (window.PatSync?.IS_CLOUD) {
+      const wlCodes = window.PatSync.getWatchlistCodes(appState);
+      qs = `?codes=${encodeURIComponent(wlCodes.join(','))}`;
+    }
+    const ov = await api(`/api/f10/watchlist-overview${qs}`);
     wlOverview = ov.items || [];
     renderSidebar();
   } catch {}
@@ -661,3 +666,7 @@ document.getElementById('f10AddForm').addEventListener('submit', async (e) => {
 });
 
 refreshAllLists(selectedCode);
+
+window.addEventListener('storage', () => {
+  refreshAllLists(selectedCode);
+});

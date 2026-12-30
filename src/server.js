@@ -577,19 +577,63 @@ export function createRequestHandler({ storePath = STORE_FILE } = {}) {
         return sendJson(res, 200, { code, period, intraday, kline });
       }
 
+      async function resolveTargetsFromQuery(url, view, defaultList) {
+        if (!url.searchParams.has('codes')) return defaultList;
+        const raw = String(url.searchParams.get('codes') || '').trim();
+        if (!raw) return [];
+        const codes = [...new Set(raw.split(',').map((s) => s.replace(/\D/g, '').padStart(6, '0')).filter((c) => c.length === 6))].slice(0, 20);
+        if (!codes.length) return [];
+
+        const liveSnaps = state.simulation.liveSnapshots || {};
+        const missingNameCodes = codes.filter(
+          (c) => !state.holdings.some((h) => h.code === c) && !(state.watchlist || []).some((w) => w.code === c) && !liveSnaps[c]
+        );
+        if (missingNameCodes.length) {
+          try {
+            const sRes = await fetchLiveSnapshots(missingNameCodes);
+            if (sRes?.snapshots) {
+              state.simulation.liveSnapshots = { ...liveSnaps, ...sRes.snapshots };
+            }
+          } catch {}
+        }
+        const snapsNow = state.simulation.liveSnapshots || {};
+        return codes.map((c) => {
+          const h = (view?.holdings || state.holdings).find((x) => x.code === c);
+          if (h) return h;
+          const w = (state.watchlist || []).find((x) => x.code === c);
+          const snap = snapsNow[c];
+          const p = snap?.price || 10;
+          return {
+            code: c,
+            name: snap?.name || w?.name || c,
+            shares: 300,
+            availableShares: 300,
+            costPrice: p,
+            prevClose: snap?.prevClose || p,
+            currentPrice: p,
+            fundamentalRisk: 'medium',
+            focusT: false,
+          };
+        });
+      }
+
       if ((pathname === '/api/intraday/scan' || pathname === '/api/intraday/radar') && req.method === 'GET') {
         const view = computeDashboardView();
+        const defaultTargets = view.holdings.length
+          ? view.holdings
+          : (state.watchlist || []).map((w) => ({ code: w.code, name: w.name, shares: 300, costPrice: 0 }));
+        const targetList = await resolveTargetsFromQuery(url, view, defaultTargets);
         const liveSnaps = state.simulation.liveSnapshots || {};
         const items = [];
-        for (const h of view.holdings) {
+        for (const h of targetList) {
           try {
             const pay = await buildStockIntradayResponse(h.code, view);
             const lastBar = pay.bars?.[pay.bars.length - 1];
-            const snap = liveSnaps[h.code];
+            const snap = liveSnaps[h.code] || state.simulation.liveSnapshots?.[h.code];
             items.push({
               code: h.code,
-              name: h.name,
-              shares: h.shares,
+              name: pay.name || snap?.name || h.name,
+              shares: h.shares || 300,
               fundamentalRisk: h.fundamentalRisk || 'medium',
               date: lastBar?.date || new Date().toISOString().slice(0, 10),
               openPrice: pay.openPrice,
@@ -638,7 +682,7 @@ export function createRequestHandler({ storePath = STORE_FILE } = {}) {
       }
 
       if (pathname === '/api/f10/watchlist-overview' && req.method === 'GET') {
-        const wl = state.watchlist || [];
+        const wl = await resolveTargetsFromQuery(url, null, state.watchlist || []);
         const settled = await Promise.allSettled(
           wl.map(async (w) => {
             const raw = await fetchStockF10(w.code);
@@ -743,13 +787,14 @@ export function createRequestHandler({ storePath = STORE_FILE } = {}) {
 
       if (pathname === '/api/review/scorecard' && req.method === 'GET') {
         const forceRefresh = url.searchParams.get('refresh') === '1';
-        const sigKey = state.holdings.map((h) => h.code).join(',');
+        const defaultTargets = state.holdings.length
+          ? state.holdings
+          : (state.watchlist || []).map((w) => ({ code: w.code, name: w.name, shares: 300, costPrice: 0 }));
+        const targets = await resolveTargetsFromQuery(url, null, defaultTargets);
+        const sigKey = targets.map((h) => h.code).join(',');
         if (!forceRefresh && scorecardMem && scorecardMem.sigKey === sigKey && Date.now() < scorecardMem.expiresAt) {
           return sendJson(res, 200, scorecardMem.data);
         }
-        const targets = state.holdings.length
-          ? state.holdings
-          : (state.watchlist || []).map((w) => ({ code: w.code, name: w.name, shares: 300, costPrice: 0 }));
         const data = await evaluateIntradaySignalScorecard({
           holdings: targets,
           fetchKlinesFn: fetchHistoricalKlines,
@@ -803,14 +848,18 @@ export function createRequestHandler({ storePath = STORE_FILE } = {}) {
           return sendJson(res, 200, data);
         }
 
-        const fullKey = `pm_all_${state.holdings.map((h) => h.code).join(',')}`;
+        const defaultTargets = state.holdings.length
+          ? state.holdings
+          : (state.watchlist || []).map((w) => ({ code: w.code, name: w.name, shares: 300, costPrice: 0 }));
+        const targets = await resolveTargetsFromQuery(url, null, defaultTargets);
+        const fullKey = `pm_all_${targets.map((h) => h.code).join(',')}`;
         const hitAll = premarketMem.get(fullKey);
         if (!forceRefresh && hitAll && Date.now() < hitAll.expiresAt) {
           return sendJson(res, 200, hitAll.data);
         }
         const report = await generatePreMarketReport({
-          holdings: state.holdings,
-          watchlist: state.watchlist || [],
+          holdings: targets,
+          watchlist: [],
           feeConfig: state.feeConfig,
           fetchF10Fn: fetchStockF10,
           analyzeF10Fn: analyzeF10Impact,

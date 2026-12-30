@@ -299,6 +299,16 @@ function renderSignalScorecard(sc) {
   }
 }
 
+function getCloudCodesQuery(stateObj = appState, refreshFlag = false) {
+  const parts = [];
+  if (refreshFlag) parts.push('refresh=1');
+  if (window.PatSync?.IS_CLOUD && stateObj) {
+    const codes = window.PatSync.getActiveStockCodes(stateObj);
+    parts.push(`codes=${encodeURIComponent(codes.join(','))}`);
+  }
+  return parts.length ? `?${parts.join('&')}` : '';
+}
+
 async function loadSignalScorecard(forceRefresh = false) {
   const btn = document.getElementById('btnRefreshScorecard');
   if (btn) {
@@ -306,7 +316,8 @@ async function loadSignalScorecard(forceRefresh = false) {
     btn.textContent = '回放核算中...';
   }
   try {
-    const sc = await api(`/api/review/scorecard${forceRefresh ? '?refresh=1' : ''}`);
+    if (!appState) appState = window.PatSync ? window.PatSync.applyState(await api('/api/state')) : await api('/api/state');
+    const sc = await api(`/api/review/scorecard${getCloudCodesQuery(appState, forceRefresh)}`);
     renderSignalScorecard(sc);
     if (forceRefresh) {
       showToast('信号胜率成绩单已更新', `共核验 ${sc.totalSignals} 个分时信号，30分钟命中率 ${sc.overallWinRate30mPct ?? '--'}%。`);
@@ -330,7 +341,8 @@ async function loadPreMarketReport(forceRefresh = false) {
     btn.textContent = '正在拉取大盘量能、情绪与个股 F10...';
   }
   try {
-    const report = await api(`/api/premarket${forceRefresh ? '?refresh=1' : ''}`);
+    if (!appState) appState = window.PatSync ? window.PatSync.applyState(await api('/api/state')) : await api('/api/state');
+    const report = await api(`/api/premarket${getCloudCodesQuery(appState, forceRefresh)}`);
     renderPreMarketTab(report);
     if (forceRefresh) {
       showToast('盘前推演已更新', `基于 ${report.refTradeDate} 收盘数据，大盘定调：${report.macroEnv?.regimeLabel || ''}`);
@@ -349,15 +361,23 @@ async function loadPreMarketReport(forceRefresh = false) {
 
 function populateSelects(state) {
   const stockSelectIds = ['tCalcCode', 'btCode', 'dcCode', 'planCode', 'heCode'];
+  const merged = [...(state.holdings || [])];
+  for (const w of state.watchlist || []) {
+    if (!merged.some((h) => h.code === w.code)) {
+      merged.push({ code: w.code, name: w.name || w.code, shares: 300, isWatchlist: true });
+    }
+  }
   for (const id of stockSelectIds) {
     const sel = document.getElementById(id);
+    if (!sel) continue;
     const prev = sel.value;
-    sel.innerHTML = state.holdings
-      .map((h) => `<option value="${h.code}">${h.name} (${h.code}) · ${h.shares}股</option>`)
+    sel.innerHTML = merged
+      .map((h) => `<option value="${h.code}">${h.name} (${h.code}) · ${h.isWatchlist ? '自选' : `${h.shares}股`}</option>`)
       .join('');
-    if (prev && state.holdings.some((h) => h.code === prev)) sel.value = prev;
-    else if (id === 'tCalcCode' || id === 'btCode') sel.value = '000001';
-    else if (id === 'dcCode') sel.value = '601318';
+    if (prev && merged.some((h) => h.code === prev)) sel.value = prev;
+    else if ((id === 'tCalcCode' || id === 'btCode') && merged.some((h) => h.code === '000001')) sel.value = '000001';
+    else if (id === 'dcCode' && merged.some((h) => h.code === '601318')) sel.value = '601318';
+    else if (merged[0]) sel.value = merged[0].code;
   }
 
   for (const id of ['scenarioSelect', 'btScenario']) {
@@ -749,7 +769,8 @@ function renderBuySell(state) {
     .join('');
 }
 
-function renderAll(state) {
+function renderAll(rawState) {
+  const state = window.PatSync ? window.PatSync.applyState(rawState) : rawState;
   appState = state;
   populateSelects(state);
 
@@ -1022,7 +1043,7 @@ async function loadIntradaySuggestions(showNotice = false) {
     btn.textContent = '刷新中...';
   }
   try {
-    const res = await api('/api/intraday/scan');
+    const res = await api(`/api/intraday/scan${getCloudCodesQuery(appState, false)}`);
     intradaySuggestItems = res.items || [];
     if (res.radar) renderHomeRadar(res.radar);
     renderIntradaySuggestions();
@@ -1652,6 +1673,19 @@ async function init() {
   } else if (window.location.hash === '#review') {
     activateTab('review');
   }
+
+  window.addEventListener('storage', async (e) => {
+    if (!['pat_removed_holdings', 'pat_removed_watchlist', 'pat_local_watchlist'].includes(e.key)) return;
+    preMarketReportCache = null;
+    scorecardCache = null;
+    const fresh = await api('/api/state').catch(() => null);
+    if (fresh) {
+      renderAll(fresh);
+      loadIntradaySuggestions(false);
+      if (document.getElementById('tab-premarket')?.classList.contains('active')) loadPreMarketReport(false);
+      if (document.getElementById('tab-review')?.classList.contains('active')) loadSignalScorecard(false);
+    }
+  });
 }
 
 init().catch((err) => {

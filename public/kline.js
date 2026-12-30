@@ -492,7 +492,12 @@ function renderRadarSidebar(radar) {
 
 async function scanAllHoldingsSignals(silentSeed = false) {
   try {
-    const res = await api('/api/intraday/scan');
+    let qs = '';
+    if (window.PatSync?.IS_CLOUD && dashState) {
+      const codes = window.PatSync.getActiveStockCodes(dashState);
+      qs = `?codes=${encodeURIComponent(codes.join(','))}`;
+    }
+    const res = await api(`/api/intraday/scan${qs}`);
     if (res.radar) renderRadarSidebar(res.radar);
     for (const item of res.items || []) {
       if (silentSeed) {
@@ -1475,6 +1480,7 @@ window.removeHolding = async (code) => {
     renderRadarSidebar(latestRadar);
   }
   renderSidebar(dashState);
+  scanAllHoldingsSignals(true);
   if (selectedCode === code) {
     const nextCode = dashState.buySellPlans?.[0]?.code || dashState.watchlist?.[0]?.code || '';
     if (nextCode) {
@@ -1497,6 +1503,7 @@ window.removeWatchlist = async (code) => {
   } catch {}
   dashState = applyLocalOverrides(await api('/api/state'));
   renderSidebar(dashState);
+  scanAllHoldingsSignals(true);
   if (selectedCode === code) {
     const nextCode = dashState.watchlist?.[0]?.code || dashState.buySellPlans?.[0]?.code || '';
     if (nextCode) {
@@ -1597,6 +1604,7 @@ function setupEvents() {
       dashState = applyLocalOverrides(await api('/api/state'));
       selectedCode = code;
       renderSidebar(dashState);
+      scanAllHoldingsSignals(true);
       await loadAllForSelected(false);
     } catch (err) {
       errEl.textContent = err.message;
@@ -1621,6 +1629,16 @@ function setupEvents() {
   window.addEventListener('resize', () => {
     if (lastIntraday) renderIntradayChart(lastIntraday);
     if (lastKline) renderKlineChart(lastKline);
+  });
+
+  window.addEventListener('storage', async (e) => {
+    if (!['pat_removed_holdings', 'pat_removed_watchlist', 'pat_local_watchlist'].includes(e.key)) return;
+    const fresh = await api('/api/state').catch(() => null);
+    if (fresh) {
+      dashState = applyLocalOverrides(fresh);
+      renderSidebar(dashState);
+      scanAllHoldingsSignals(true);
+    }
   });
 }
 
