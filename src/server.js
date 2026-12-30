@@ -30,8 +30,8 @@ import { analyzeF10Impact, fetchStockF10 } from './core/f10.js';
 import { generateDailyReview, saveReviewReport } from './core/review.js';
 import { loadStore, saveStore, STORE_FILE } from './store.js';
 
-const __dirname = import.meta.url ? path.dirname(fileURLToPath(import.meta.url)) : process.cwd();
-const PUBLIC_DIR = path.resolve(__dirname, '../public');
+const SERVER_DIR = import.meta.url ? path.dirname(fileURLToPath(import.meta.url)) : process.cwd();
+const PUBLIC_DIR = path.resolve(SERVER_DIR, '../public');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',

@@ -7,11 +7,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { round2 } from './fees.js';
 
-const __dirname = import.meta.url ? path.dirname(fileURLToPath(import.meta.url)) : process.cwd();
+const REVIEW_MODULE_DIR = import.meta.url ? path.dirname(fileURLToPath(import.meta.url)) : process.cwd();
 const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME);
 export const REPORTS_DIR = IS_SERVERLESS
   ? '/tmp/personal-ai-trader-reports'
-  : path.resolve(__dirname, '../../reports');
+  : path.resolve(REVIEW_MODULE_DIR, '../../reports');
 
 export function generateDailyReview(dashboardView) {
   const dateStr = new Date().toISOString().slice(0, 10);
