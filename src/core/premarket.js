@@ -50,7 +50,7 @@ function writeDiskCache(key, data) {
   } catch {}
 }
 
-async function fetchJsonSafe(url, headers = {}, timeoutMs = 4500) {
+async function fetchJsonSafe(url, headers = {}, timeoutMs = 5500) {
   const res = await fetch(url, {
     headers: {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
@@ -62,15 +62,30 @@ async function fetchJsonSafe(url, headers = {}, timeoutMs = 4500) {
   return await res.json();
 }
 
+async function fetchJsonWithRetry(url, headers = {}, timeoutMs = 5500, retries = 2) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await fetchJsonSafe(url, headers, timeoutMs);
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 220 * (attempt + 1)));
+      }
+    }
+  }
+  throw lastErr;
+}
+
 /**
- * 拉取单个指数最近 N 个交易日日线（优先东财含真实成交额，失败回退腾讯）
+ * 拉取单个指数最近 N 个交易日日线（优先东财含真实成交额，带重试防并发丢包，失败回退腾讯）
  */
 async function fetchIndexDailyBars(secid, tencentSym, limit = 30) {
   try {
     const url =
       `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${encodeURIComponent(secid)}` +
       `&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&klt=101&fqt=0&end=20500101&lmt=${limit}`;
-    const json = await fetchJsonSafe(url, { Referer: 'https://quote.eastmoney.com/' }, 4500);
+    const json = await fetchJsonWithRetry(url, { Referer: 'https://quote.eastmoney.com/' }, 5500, 2);
     const lines = json?.data?.klines || [];
     const bars = lines
       .map((line) => {
@@ -125,32 +140,37 @@ async function fetchIndexDailyBars(secid, tencentSym, limit = 30) {
 }
 
 /**
- * 拉取指定日期的全市场涨停池、跌停池与炸板池情绪数据（东财公开接口）
+ * 拉取指定日期的全市场涨停池、跌停池与炸板池情绪数据（东财公开接口：错峰+重试防丢包，绝不把拉取失败伪造成 0）
  */
 async function fetchMarketSentimentForDate(dateYYYYMMDD) {
   const base = 'https://push2ex.eastmoney.com';
   const common = `ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt&Pageindex=0&pagesize=80&date=${dateYYYYMMDD}`;
   const hdrs = { Referer: 'https://quote.eastmoney.com/' };
 
-  const [ztRes, dtRes, zbRes] = await Promise.allSettled([
-    fetchJsonSafe(`${base}/getTopicZTPool?${common}&sort=lbc%3Adesc`, hdrs, 4500),
-    fetchJsonSafe(`${base}/getTopicDTPool?${common}&sort=fund%3Aasc`, hdrs, 4500),
-    fetchJsonSafe(`${base}/getTopicZBPool?${common}&sort=fbt%3Aasc`, hdrs, 4500),
-  ]);
-
-  const ztData = ztRes.status === 'fulfilled' ? ztRes.value?.data : null;
-  const dtData = dtRes.status === 'fulfilled' ? dtRes.value?.data : null;
-  const zbData = zbRes.status === 'fulfilled' ? zbRes.value?.data : null;
+  let ztData = null;
+  let dtData = null;
+  let zbData = null;
+  try {
+    ztData = (await fetchJsonWithRetry(`${base}/getTopicZTPool?${common}&sort=lbc%3Adesc`, hdrs, 5500, 2))?.data || null;
+  } catch {}
+  await new Promise((r) => setTimeout(r, 120));
+  try {
+    dtData = (await fetchJsonWithRetry(`${base}/getTopicDTPool?${common}&sort=fund%3Aasc`, hdrs, 5500, 2))?.data || null;
+  } catch {}
+  await new Promise((r) => setTimeout(r, 120));
+  try {
+    zbData = (await fetchJsonWithRetry(`${base}/getTopicZBPool?${common}&sort=fbt%3Aasc`, hdrs, 5500, 2))?.data || null;
+  } catch {}
 
   if (!ztData && !dtData && !zbData) return null;
 
-  const limitUpCount = Number(ztData?.tc ?? 0);
-  const limitDownCount = Number(dtData?.tc ?? 0);
-  const blownLimitCount = Number(zbData?.tc ?? 0);
+  const limitUpCount = ztData && Number.isFinite(Number(ztData.tc)) ? Number(ztData.tc) : null;
+  const limitDownCount = dtData && Number.isFinite(Number(dtData.tc)) ? Number(dtData.tc) : null;
+  const blownLimitCount = zbData && Number.isFinite(Number(zbData.tc)) ? Number(zbData.tc) : null;
   const ztPool = Array.isArray(ztData?.pool) ? ztData.pool : [];
-  const maxBoardHeight = ztPool.reduce((mx, x) => Math.max(mx, Number(x.lbc || 1)), 0);
+  const maxBoardHeight = ztPool.length ? ztPool.reduce((mx, x) => Math.max(mx, Number(x.lbc || 1)), 0) : null;
 
-  // 统计涨停最集中的前 3 大热点行业
+  // 统计涨停最集中的前 4 大热点行业
   const sectorMap = new Map();
   for (const item of ztPool) {
     const sec = String(item.hybk || '').trim();
@@ -162,11 +182,16 @@ async function fetchMarketSentimentForDate(dateYYYYMMDD) {
     .slice(0, 4)
     .map(([name, count]) => ({ name, count }));
 
-  const totalTouchLimit = limitUpCount + blownLimitCount;
-  const blownRatePct = totalTouchLimit > 0 ? round2((blownLimitCount / totalTouchLimit) * 100) : 0;
+  const blownRatePct =
+    limitUpCount !== null && blownLimitCount !== null
+      ? limitUpCount + blownLimitCount > 0
+        ? round2((blownLimitCount / (limitUpCount + blownLimitCount)) * 100)
+        : 0
+      : null;
 
   return {
-    qdate: String(ztData?.qdate || dtData?.qdate || dateYYYYMMDD),
+    qdate: String(ztData?.qdate || dtData?.qdate || zbData?.qdate || dateYYYYMMDD),
+    complete: limitUpCount !== null && limitDownCount !== null && blownLimitCount !== null,
     limitUpCount,
     limitDownCount,
     blownLimitCount,
@@ -199,17 +224,24 @@ export async function fetchMarketMacroContext({ forceRefresh = false } = {}) {
     const mem = macroMemCache.get(cacheKey);
     if (mem && Date.now() < mem.expiresAt) return mem.value;
     const disk = readDiskCache(cacheKey);
-    if (disk && Date.now() - Date.parse(disk.fetchedAt || 0) < 30 * 60 * 1000) {
+    const diskHealthy =
+      disk &&
+      disk.indices?.sh?.[disk.indices.sh.length - 1]?.amount > 0 &&
+      disk.indices?.sz?.[disk.indices.sz.length - 1]?.amount > 0 &&
+      disk.sentiment?.limitUpCount !== null &&
+      disk.sentiment?.limitUpCount > 0;
+    if (diskHealthy && Date.now() - Date.parse(disk.fetchedAt || 0) < 30 * 60 * 1000) {
       macroMemCache.set(cacheKey, { value: disk, expiresAt: Date.now() + 15 * 60 * 1000 });
       return disk;
     }
   }
 
-  const [shRes, szRes, cyRes] = await Promise.all([
-    fetchIndexDailyBars('1.000001', 'sh000001', 30),
-    fetchIndexDailyBars('0.399001', 'sz399001', 30),
-    fetchIndexDailyBars('0.399006', 'sz399006', 30),
-  ]);
+  // 错峰拉取三大指数，避免东财 push2his 同毫秒并发限流丢包
+  const shRes = await fetchIndexDailyBars('1.000001', 'sh000001', 30);
+  await new Promise((r) => setTimeout(r, 120));
+  const szRes = await fetchIndexDailyBars('0.399001', 'sz399001', 30);
+  await new Promise((r) => setTimeout(r, 120));
+  const cyRes = await fetchIndexDailyBars('0.399006', 'sz399006', 30);
 
   const shBars = getCompletedBarsBeforeToday(shRes.bars, todayStr, isAfterClose);
   const szBars = getCompletedBarsBeforeToday(szRes.bars, todayStr, isAfterClose);
@@ -234,8 +266,14 @@ export async function fetchMarketMacroContext({ forceRefresh = false } = {}) {
     sentiment,
   };
 
-  macroMemCache.set(cacheKey, { value: payload, expiresAt: Date.now() + 15 * 60 * 1000 });
-  writeDiskCache(cacheKey, payload);
+  const isHealthy =
+    (shBars[shBars.length - 1]?.amount || 0) > 0 &&
+    (szBars[szBars.length - 1]?.amount || 0) > 0 &&
+    sentiment?.complete === true;
+
+  // 仅当两市成交额与涨跌停池全部完整时才做长缓存；若局部超时则仅缓存 20 秒便于自动自愈
+  macroMemCache.set(cacheKey, { value: payload, expiresAt: Date.now() + (isHealthy ? 15 * 60 * 1000 : 20 * 1000) });
+  if (isHealthy) writeDiskCache(cacheKey, payload);
   return payload;
 }
 
@@ -353,20 +391,26 @@ export function analyzeMarketEnvironment(macro) {
   const bullIdxCount = [sh, sz, cy].filter((x) => x?.trendLabel === '多头趋势').length;
   const weakIdxCount = [sh, sz, cy].filter((x) => x?.trendLabel === '弱势承压').length;
 
+  const avgIdxStr = avgIdxChg >= 0 ? `均涨 +${avgIdxChg}%` : `均跌 ${avgIdxChg}%`;
   if (bullIdxCount >= 2 && avgIdxChg >= 0.4) {
     score += 14;
-    drivers.push(`三大指数整体偏多（上证 ${sh?.trendLabel || '--'} / 创业板 ${cy?.trendLabel || '--'}，均涨 +${avgIdxChg}%）`);
+    drivers.push(`三大指数整体偏多（上证 ${sh?.trendLabel || '--'} / 创业板 ${cy?.trendLabel || '--'}，${avgIdxStr}）`);
   } else if (weakIdxCount >= 2 || avgIdxChg <= -1.0) {
     score -= 14;
-    drivers.push(`三大指数技术承压（均跌 ${avgIdxChg}%，${weakIdxCount} 个核心指数在均线下方），次日防惯性下探`);
+    drivers.push(`三大指数技术承压（前日${avgIdxStr}，但 ${weakIdxCount} 个核心指数仍在均线下方），次日防冲高回落与惯性下探`);
   } else {
     drivers.push(`指数均线震荡拉锯（上证 ${sh?.close || '--'}，前日 ${sh?.changePct >= 0 ? '+' : ''}${sh?.changePct ?? 0}%），结构性分化为主`);
   }
 
-  // 3) 市场情绪面（-20 ~ +18）
+  // 3) 市场情绪面（-20 ~ +18；仅在涨停/跌停完整拉取成功时参与打分，绝不拿 0 伪造冰点！）
   let sentimentLabel = '情绪中性';
   let sentimentTone = 'info';
-  if (sentiment) {
+  const hasCompleteSentiment =
+    sentiment &&
+    sentiment.limitUpCount !== null &&
+    sentiment.limitDownCount !== null &&
+    sentiment.blownRatePct !== null;
+  if (hasCompleteSentiment) {
     const { limitUpCount, limitDownCount, blownRatePct, maxBoardHeight } = sentiment;
     if (limitUpCount >= 65 && limitDownCount <= 12 && blownRatePct <= 25) {
       score += 16;
@@ -384,8 +428,12 @@ export function analyzeMarketEnvironment(macro) {
       sentimentTone = 'warn';
       drivers.push(`盘面分歧加大：涨停 ${limitUpCount} 家 / 跌停 ${limitDownCount} 家 / 炸板率 ${blownRatePct}%，早盘脉冲易遇兑现盘`);
     } else {
-      drivers.push(`情绪平稳：涨停 ${limitUpCount} 家 / 跌停 ${limitDownCount} 家 / 炸板率 ${blownRatePct}% / 连板最高 ${maxBoardHeight} 板`);
+      drivers.push(`情绪平稳：涨停 ${limitUpCount} 家 / 跌停 ${limitDownCount} 家 / 炸板率 ${blownRatePct}% / 连板最高 ${maxBoardHeight ?? '--'} 板`);
     }
+  } else if (sentiment) {
+    sentimentLabel = '情绪接口暂缺(点刷新重试)';
+    sentimentTone = 'info';
+    drivers.push('全市场涨跌停池接口临时波动未完整返回，本次不计入情绪扣分（可点右上角刷新重试）');
   }
 
   score = clamp(Math.round(score), 10, 95);
