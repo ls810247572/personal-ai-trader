@@ -27,7 +27,7 @@ import {
   buildMorningTRadar,
   computeBuySellPlan,
 } from './core/signals.js';
-import { analyzeF10Impact, fetchStockF10 } from './core/f10.js';
+import { analyzeF10Impact, buildF10AiPrompt, fetchStockF10 } from './core/f10.js';
 import {
   analyzeMarketEnvironment,
   buildPreMarketPlan,
@@ -114,6 +114,7 @@ function sanitizeRouterConfig(cfg) {
 export function createRequestHandler({ storePath = STORE_FILE } = {}) {
   let state = loadStore(storePath);
   const premarketMem = new Map();
+  const f10AiMem = new Map();
   let scorecardMem = null;
 
   function readCachedDailyBars(code) {
@@ -873,6 +874,88 @@ export function createRequestHandler({ storePath = STORE_FILE } = {}) {
           });
         }
         return sendJson(res, 200, report);
+      }
+
+      if (pathname.startsWith('/api/f10/') && pathname.endsWith('/ai-report') && req.method === 'POST') {
+        const parts = pathname.split('/').filter(Boolean);
+        const code = String(parts[2] || '').replace(/\D/g, '').padStart(6, '0');
+        if (code.length !== 6) return sendJson(res, 400, { error: '请输入 6 位股票代码' });
+
+        const body = await readJsonBody(req).catch(() => ({}));
+        const forceRefresh = Boolean(body.refresh) || url.searchParams.get('refresh') === '1';
+
+        // 自动选择已配置的实盘大模型（优先 Layer 3 强推理模型，未配则回退 Layer 2）
+        const l3 = state.routerConfig?.layer3 || {};
+        const l2 = state.routerConfig?.layer2 || {};
+        const picked =
+          l3.apiKey && l3.baseUrl
+            ? { layer: 'Layer 3', baseUrl: l3.baseUrl, model: l3.model || 'deepseek-reasoner', apiKey: l3.apiKey }
+            : l2.apiKey && l2.baseUrl
+              ? { layer: 'Layer 2', baseUrl: l2.baseUrl, model: l2.model || 'deepseek-chat', apiKey: l2.apiKey }
+              : null;
+
+        if (!picked) {
+          return sendJson(res, 400, {
+            error: '尚未配置云端大模型 API Key。请先回到「工作台 → 设置 → C 方案 AI 模型分层接口」填入你的 DeepSeek / 通义千问 / GLM API Key 并保存。',
+          });
+        }
+
+        const cacheKey = `${code}_${picked.model}`;
+        const hit = f10AiMem.get(cacheKey);
+        if (!forceRefresh && hit && Date.now() < hit.expiresAt) {
+          return sendJson(res, 200, { ...hit.data, cached: true });
+        }
+
+        const raw = await fetchStockF10(code, { forceRefresh: false });
+        const analysis = analyzeF10Impact(raw);
+        const { systemPrompt, userPrompt } = buildF10AiPrompt(analysis);
+
+        const endpoint = `${picked.baseUrl.replace(/\/$/, '')}/chat/completions`;
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${picked.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: picked.model,
+            temperature: 0.25,
+            max_tokens: 2200,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt },
+            ],
+          }),
+          signal: AbortSignal.timeout(65000),
+        });
+
+        if (!resp.ok) {
+          const errTxt = (await resp.text().catch(() => '')).slice(0, 240);
+          return sendJson(res, 502, { error: `大模型接口返回 HTTP ${resp.status}：${errTxt}` });
+        }
+        const json = await resp.json();
+        const msg = json?.choices?.[0]?.message || {};
+        const markdown = String(msg.content || '').trim();
+        const reasoning = String(msg.reasoning_content || '').trim();
+        if (!markdown) {
+          return sendJson(res, 502, { error: '大模型返回内容为空，请检查模型名与账户额度' });
+        }
+
+        const data = {
+          code,
+          name: analysis.name,
+          layer: picked.layer,
+          model: picked.model,
+          markdown,
+          reasoning: reasoning ? reasoning.slice(0, 1200) : '',
+          usage: json?.usage || null,
+          announcementCount: (analysis.announcements || []).length,
+          latestReportDate: analysis.financialSeries?.[0]?.reportDate || '--',
+          generatedAt: new Date().toISOString(),
+          cached: false,
+        };
+        f10AiMem.set(cacheKey, { data, expiresAt: Date.now() + 30 * 60 * 1000 });
+        return sendJson(res, 200, data);
       }
 
       if (pathname.startsWith('/api/f10/') && req.method === 'GET') {

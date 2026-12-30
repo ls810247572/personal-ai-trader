@@ -707,3 +707,93 @@ export function analyzeF10Impact(rawF10) {
     announcements,
   };
 }
+
+/**
+ * 构建提交给云端 AI 大模型（DeepSeek / 通义千问 / GLM / OpenAI）的 F10 财报与公告深度解读 Prompt
+ * 严格只传入公开上市公司真实财务、股东、两融、解禁与公告数据，绝不包含任何个人持仓/资金隐私。
+ */
+export function buildF10AiPrompt(analysis) {
+  const p = analysis.profile || {};
+  const v = analysis.valuation || {};
+  const sc = analysis.scores || {};
+  const sh = analysis.shareholders || {};
+
+  const fmtYi = (n) => (n === null || n === undefined || !Number.isFinite(Number(n)) ? '--' : `${(Number(n) / 1e8).toFixed(2)}亿`);
+  const finRows = (analysis.financialSeries || [])
+    .slice(0, 5)
+    .map(
+      (r) =>
+        `- ${r.reportDate}(披露 ${r.noticeDate}): 营收 ${fmtYi(r.rev)}(同比 ${r.revYoy ?? '--'}%), 归母净利 ${fmtYi(r.netProfit)}(同比 ${r.netProfitYoy ?? '--'}%), 扣非净利 ${fmtYi(r.deductProfit)}(同比 ${r.deductYoy ?? '--'}%), ROE ${r.roe ?? '--'}%, 毛利率 ${r.grossMargin ?? '--'}%, 净利率 ${r.netMargin ?? '--'}%, 负债率 ${r.debtRatio ?? '--'}%, 每股经营现金流 ${r.ocfPerShare ?? '--'}元`
+    )
+    .join('\n');
+
+  const top10Rows = (sh.top10 || [])
+    .slice(0, 8)
+    .map((x) => `- #${x.rank} ${x.name} (${x.type || '--'}): 占流通 ${x.ratioPct}% · 变动 ${x.changeText || x.changeShares || '--'}`)
+    .join('\n');
+
+  const holderTrendRows = (sh.holderTrend || [])
+    .slice(0, 4)
+    .map((x) => `- ${x.date}: 股东户数 ${x.holders} 户 (较上期 ${x.changePct ?? '--'}%) · 户均持股 ${x.avgShares ?? '--'}`)
+    .join('\n');
+
+  const marginRows = (analysis.marginTrend || [])
+    .slice(0, 5)
+    .map((x) => `- ${x.date}: 融资余额 ${fmtYi(x.finBalance)} · 当日融资净买 ${((x.netBuy || 0) / 1e4).toFixed(1)}万`)
+    .join('\n');
+
+  const unlockRows = (sh.upcomingUnlocks || [])
+    .slice(0, 5)
+    .map((u) => `- 解禁日 ${u.date}: 数量 ${(Number(u.shares || 0) / 1e4).toFixed(1)}万股 · 类型 ${u.type || '--'}`)
+    .join('\n');
+
+  const annRows = (analysis.announcements || [])
+    .slice(0, 12)
+    .map((a, i) => `${i + 1}. [${a.date || '--'}] ${a.title}`)
+    .join('\n');
+
+  const bizRows = (analysis.businessMix || [])
+    .slice(0, 5)
+    .map((b) => `- ${b.name}: 营收占比 ${b.revRatioPct}% · 毛利率 ${b.marginPct ?? '--'}%`)
+    .join('\n');
+
+  const systemPrompt = [
+    '你是一位拥有 15 年经验的 A 股资深买方/卖方金融分析师，擅长结合财报质量、公司公告、估值定价、筹码结构与两融资金做实战研判。',
+    '请严格基于用户提供的真实上市公司 F10 数据输出深度分析，严禁编造不存在的数据或公告。',
+    '请用清晰、克制、直击要害的中文 Markdown 分 5 个章节输出：',
+    '## 一、核心一句话定性与定价逻辑',
+    '## 二、财报深度拆解（盈利质量 · 扣非含金量 · 现金流 · 财务安全）',
+    '## 三、最新公司公告逐条影响解读（标明【实质利好 / 实质利空 / 中性例行】及对股价催化）',
+    '## 四、股东筹码、两融资金与解禁供给博弈',
+    '## 五、交易实战启示（适合做 T 还是波段、核心看多/看空证伪条件）',
+  ].join('\n');
+
+  const userPrompt = [
+    `【标的】${analysis.name} (${analysis.code}) ｜ 行业：${p.industryEm || '--'} ｜ 实控人：${p.controller || '--'}${p.isCentralSoe ? ' (国资/央企)' : ''}`,
+    `【实时估值】现价 ${v.price ?? '--'} (${v.changePct ?? '--'}%) ｜ PE(TTM) ${v.peTtm ?? '--'} ｜ PB ${v.pb ?? '--'} ｜ BPS ${v.bps ?? '--'}元 ｜ 总市值 ${v.totalMvYi ?? '--'}亿 / 流通 ${v.circMvYi ?? '--'}亿 ｜ 近12月股息率 ${v.impliedYieldPct ?? '--'}% ｜ 定价机制：${v.pricingRegime || '--'}`,
+    `【本地量化初评】${sc.total ?? '--'}/100 (${sc.gradeLabel || '--'})`,
+    '',
+    '【近 5 期核心财报】',
+    finRows || '暂无',
+    '',
+    '【主营业务构成】',
+    bizRows || '暂无',
+    '',
+    '【最新公司公告（重点逐条分析实质影响）】',
+    annRows || '近期暂无披露公告',
+    '',
+    '【十大流通股东与筹码变化】',
+    top10Rows || '暂无',
+    holderTrendRows ? `股东户数走势：\n${holderTrendRows}` : '',
+    '',
+    '【近 5 日两融资金与解禁计划】',
+    marginRows || '非两融标的或暂无数据',
+    unlockRows ? `未来限售股解禁：\n${unlockRows}` : '近期无限售股解禁压力',
+    '',
+    p.mgmtReview ? `【管理层经营评述摘录】\n${String(p.mgmtReview).slice(0, 800)}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return { systemPrompt, userPrompt };
+}

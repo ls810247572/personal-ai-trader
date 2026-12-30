@@ -277,6 +277,7 @@ function renderF10Report(d) {
         </div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" id="btnRunF10Ai" class="btn btn-ai" onclick="runF10AiDeepAnalysis('${d.code}', false)">🤖 AI 大模型深度解读公告与财报</button>
         <a href="/kline.html?code=${d.code}" class="btn btn-pri">⚡ 去分时做 T + K 线看盘</a>
       </div>
       <div class="val-strip">
@@ -287,6 +288,18 @@ function renderF10Report(d) {
         <div class="val-cell"><div class="val-k">当日换手率</div><div class="val-v">${v.turnoverPct !== null ? `${Number(v.turnoverPct).toFixed(2)}%` : '--'}</div></div>
         <div class="val-cell"><div class="val-k">近12月股息率 / 最新方案</div><div class="val-v ${v.impliedYieldPct >= 3 ? 'down' : ''}">${v.impliedYieldPct !== null ? `${v.impliedYieldPct}%` : '暂无'} <span class="muted" style="font-size:11px">${v.latestDivPlan}</span></div></div>
       </div>
+    </section>
+
+    <!-- 1.5 AI 大模型深度解读公告与财报（按需触发，0 闲置消耗） -->
+    <section class="card ai-report-card" id="f10AiReportCard" style="display:none">
+      <div class="card-head">
+        <div>
+          <h2 id="f10AiTitle">🤖 AI 大模型深度解读：最新公告 + 财报质量 + 筹码博弈</h2>
+          <div id="f10AiMeta" class="muted" style="margin-top:2px"></div>
+        </div>
+        <button type="button" id="btnRefreshF10Ai" class="btn btn-ghost btn-sm" onclick="runF10AiDeepAnalysis('${d.code}', true)">🔄 重新解读</button>
+      </div>
+      <div id="f10AiBody" class="ai-md-body"></div>
     </section>
 
     <!-- 2. 金融专业评分 & 四大市场影响传导 -->
@@ -566,6 +579,98 @@ async function loadF10Stock(code, forceRefresh = false) {
 }
 
 window.selectF10Stock = (code) => loadF10Stock(code, false);
+
+const f10AiClientCache = new Map();
+
+function escapeHtmlSafe(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function renderSimpleMarkdown(md) {
+  const lines = escapeHtmlSafe(md).split(/\r?\n/);
+  let html = '';
+  let inUl = false;
+  const fmtInline = (t) => t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) {
+      if (inUl) { html += '</ul>'; inUl = false; }
+      continue;
+    }
+    if (line.startsWith('### ')) {
+      if (inUl) { html += '</ul>'; inUl = false; }
+      html += `<h3>${fmtInline(line.slice(4))}</h3>`;
+    } else if (line.startsWith('## ') || line.startsWith('# ')) {
+      if (inUl) { html += '</ul>'; inUl = false; }
+      html += `<h2>${fmtInline(line.replace(/^#+\s+/, ''))}</h2>`;
+    } else if (/^[-*•]\s+/.test(line) || /^\d+\.\s+/.test(line)) {
+      if (!inUl) { html += '<ul>'; inUl = true; }
+      html += `<li>${fmtInline(line.replace(/^([-*•]|\d+\.)\s+/, ''))}</li>`;
+    } else {
+      if (inUl) { html += '</ul>'; inUl = false; }
+      html += `<p>${fmtInline(line)}</p>`;
+    }
+  }
+  if (inUl) html += '</ul>';
+  return html;
+}
+
+function displayF10AiCard(res) {
+  const card = document.getElementById('f10AiReportCard');
+  const meta = document.getElementById('f10AiMeta');
+  const body = document.getElementById('f10AiBody');
+  if (!card || !body) return;
+  card.style.display = 'block';
+  const tokStr = res.usage?.total_tokens ? ` · 消耗 ${res.usage.total_tokens} tokens` : '';
+  if (meta) {
+    meta.textContent = `引擎：${res.layer} (${res.model}) · 覆盖最新 ${res.announcementCount} 条公告 + ${res.latestReportDate} 财报 · ${new Date(res.generatedAt).toLocaleTimeString('zh-CN')}${res.cached ? '（缓存）' : ''}${tokStr}`;
+  }
+  const reasonHtml = res.reasoning
+    ? `<details style="margin-bottom:8px;font-size:12px;color:#94a3b8"><summary style="cursor:pointer">查看大模型深度推理过程</summary><div style="margin-top:6px;white-space:pre-wrap;padding:8px;background:rgba(15,23,42,0.7);border-radius:6px">${escapeHtmlSafe(res.reasoning)}</div></details>`
+    : '';
+  body.innerHTML = reasonHtml + renderSimpleMarkdown(res.markdown);
+}
+
+window.runF10AiDeepAnalysis = async (code, forceRefresh = false) => {
+  const card = document.getElementById('f10AiReportCard');
+  const meta = document.getElementById('f10AiMeta');
+  const body = document.getElementById('f10AiBody');
+  const btn = document.getElementById('btnRunF10Ai');
+
+  if (!forceRefresh && f10AiClientCache.has(code)) {
+    displayF10AiCard(f10AiClientCache.get(code));
+    card?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    return;
+  }
+
+  if (card) card.style.display = 'block';
+  if (meta) meta.textContent = '正在调用你配置的云端大模型深度研读最新公告与近 5 期财报，请稍候（约 5～20 秒）...';
+  if (body) body.innerHTML = '<div class="loading-box" style="padding:18px">🤖 AI 大模型正在逐条分析公司最新公告、财报扣非质量、两融与筹码变化...</div>';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '🤖 AI 深度解读中...';
+  }
+  try {
+    const res = await api(`/api/f10/${code}/ai-report`, {
+      method: 'POST',
+      body: JSON.stringify({ refresh: forceRefresh }),
+    });
+    f10AiClientCache.set(code, res);
+    displayF10AiCard(res);
+  } catch (err) {
+    if (meta) meta.textContent = '调用失败';
+    if (body) body.innerHTML = `<div class="up" style="padding:10px">❌ AI 解读失败：${escapeHtmlSafe(err.message)}</div>`;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🤖 AI 大模型深度解读公告与财报';
+    }
+  }
+};
 
 window.quickAddWatch = async (code, name) => {
   const added = await api('/api/watchlist', { method: 'POST', body: JSON.stringify({ code, name }) });
