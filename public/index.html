@@ -47,7 +47,6 @@
     <button class="tab" data-tab="overview">账户总览</button>
     <button class="tab" data-tab="monitor">AI 盯盘分流</button>
     <button class="tab" data-tab="tbacktest">做 T 测算与回测</button>
-    <button class="tab" data-tab="discipline">交易纪律与 10 天卡</button>
     <button class="tab" data-tab="sync">交割单同步</button>
     <button class="tab" data-tab="review">每日复盘</button>
     <button class="tab" data-tab="settings">设置</button>
@@ -240,102 +239,6 @@
           <div id="btVerdict" class="result-box hidden"></div>
           <div id="btChartWrap" class="chart-wrap"></div>
           <div id="btTableWrap" class="table-wrap"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- TAB 4: 交易纪律与 10 天打卡 -->
-    <section id="tab-discipline" class="tab-panel">
-      <div class="split-2">
-        <div class="card">
-          <div class="card-header">
-            <h2>下单前独立纪律硬核审查</h2>
-            <button id="btnDemoViolate" class="btn btn-danger btn-sm">一键演示：冲动补仓纪律拦截</button>
-          </div>
-          <form id="discCheckForm" class="form-grid">
-            <label>标的
-              <select id="dcCode" class="input"></select>
-            </label>
-            <label>方向
-              <select id="dcSide" class="input">
-                <option value="buy">买入 / 补仓</option>
-                <option value="sell">卖出 / 反T先卖</option>
-              </select>
-            </label>
-            <label>拟操作股数
-              <input id="dcShares" type="number" step="100" value="500" class="input" />
-            </label>
-            <label>拟委托价格（元）
-              <input id="dcPrice" type="number" step="0.01" value="52.00" class="input" />
-            </label>
-            <label class="checkbox-label full-span">
-              <input id="dcIsBuyback" type="checkbox" />
-              这是当日已完成「先卖后买」的反 T 回补（不增加底仓）
-            </label>
-            <label class="checkbox-label full-span">
-              <input id="dcLog" type="checkbox" />
-              同时写入今日纪律检查记录
-            </label>
-            <button type="submit" class="btn btn-primary full-span">执行纪律检查</button>
-          </form>
-          <div id="discCheckResult" class="result-box"></div>
-          <div id="cooldownBox" class="cooldown-box hidden">
-            <div>
-              <strong>🛑 冲动隔离倒计时</strong>
-              <p class="muted">关掉券商委托框，起身离开屏幕，冷静后再决定是否记录模拟。</p>
-            </div>
-            <div class="cooldown-timer" id="cooldownTimer">10:00</div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <h2>纪律归因统计（未标注单列，不混入违规成本）</h2>
-          </div>
-          <div id="attributionPanel"></div>
-          <hr class="divider" />
-          <div class="card-header">
-            <h3>盘前交易计划（带时间戳）</h3>
-          </div>
-          <form id="planForm" class="form-grid">
-            <label>标的
-              <select id="planCode" class="input"></select>
-            </label>
-            <label>最大股数
-              <input id="planMaxShares" type="number" step="100" value="300" class="input" />
-            </label>
-            <label class="full-span">触发条件
-              <input id="planTrigger" type="text" placeholder="例如：冲高偏离均价 +1.2% 且量价滞涨" class="input" />
-            </label>
-            <label class="full-span">失效条件
-              <input id="planInvalid" type="text" placeholder="例如：放量突破日内高点则取消，绝不追高" class="input" />
-            </label>
-            <button type="submit" class="btn btn-primary full-span">保存盘前计划</button>
-          </form>
-          <div id="plansList" class="plan-list"></div>
-        </div>
-      </div>
-
-      <div class="card" style="margin-top:16px">
-        <div class="card-header">
-          <h2>10 天交易纪律训练卡（目标：计划外委托为 0）</h2>
-          <span id="challengeScore" class="badge badge-ok">达标 0 / 10 天</span>
-        </div>
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>天数</th>
-                <th>日期</th>
-                <th>触发冲动的事</th>
-                <th>我的动作</th>
-                <th>计划外委托笔数</th>
-                <th>明天改一件事</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody id="challengeBody"></tbody>
-          </table>
         </div>
       </div>
     </section>

@@ -501,6 +501,7 @@ function renderMonitor(state) {
 }
 
 function renderDiscipline(state) {
+  if (!document.getElementById('attributionPanel')) return;
   const att = state.attribution;
   document.getElementById('attributionPanel').innerHTML = `
     <div class="kpi-grid" style="margin-bottom:10px">
@@ -1570,7 +1571,7 @@ async function init() {
     runBacktest();
   });
 
-  document.getElementById('discCheckForm').addEventListener('submit', async (e) => {
+  document.getElementById('discCheckForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const res = await api('/api/discipline/check', {
       method: 'POST',
@@ -1593,7 +1594,7 @@ async function init() {
     if (document.getElementById('dcLog').checked) renderAll(await api('/api/state'));
   });
 
-  document.getElementById('btnDemoViolate').addEventListener('click', () => {
+  document.getElementById('btnDemoViolate')?.addEventListener('click', () => {
     document.getElementById('dcCode').value = '601318';
     document.getElementById('dcSide').value = 'buy';
     document.getElementById('dcShares').value = '500';
@@ -1602,7 +1603,7 @@ async function init() {
     document.getElementById('discCheckForm').requestSubmit();
   });
 
-  document.getElementById('planForm').addEventListener('submit', async (e) => {
+  document.getElementById('planForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     await api('/api/plans', {
       method: 'POST',
