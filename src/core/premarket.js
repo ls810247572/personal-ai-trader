@@ -78,14 +78,14 @@ async function fetchJsonWithRetry(url, headers = {}, timeoutMs = 5500, retries =
 }
 
 /**
- * 拉取单个指数最近 N 个交易日日线（优先东财含真实成交额，带重试防并发丢包，失败回退腾讯）
+ * 拉取单个指数最近 N 个交易日日线（优先东财含真实成交额，2.5s 快速单次尝试不拖慢，失败 150ms 秒切腾讯日线）
  */
 async function fetchIndexDailyBars(secid, tencentSym, limit = 30) {
   try {
     const url =
       `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${encodeURIComponent(secid)}` +
       `&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&klt=101&fqt=0&end=20500101&lmt=${limit}`;
-    const json = await fetchJsonWithRetry(url, { Referer: 'https://quote.eastmoney.com/' }, 5500, 2);
+    const json = await fetchJsonSafe(url, { Referer: 'https://quote.eastmoney.com/' }, 2600);
     const lines = json?.data?.klines || [];
     const bars = lines
       .map((line) => {
@@ -226,10 +226,9 @@ export async function fetchMarketMacroContext({ forceRefresh = false } = {}) {
     const disk = readDiskCache(cacheKey);
     const diskHealthy =
       disk &&
-      disk.indices?.sh?.[disk.indices.sh.length - 1]?.amount > 0 &&
-      disk.indices?.sz?.[disk.indices.sz.length - 1]?.amount > 0 &&
-      disk.sentiment?.limitUpCount !== null &&
-      disk.sentiment?.limitUpCount > 0;
+      disk.indices?.sh?.length >= 5 &&
+      disk.indices?.sz?.length >= 5 &&
+      disk.sentiment?.complete === true;
     if (diskHealthy && Date.now() - Date.parse(disk.fetchedAt || 0) < 30 * 60 * 1000) {
       macroMemCache.set(cacheKey, { value: disk, expiresAt: Date.now() + 15 * 60 * 1000 });
       return disk;
@@ -266,10 +265,7 @@ export async function fetchMarketMacroContext({ forceRefresh = false } = {}) {
     sentiment,
   };
 
-  const isHealthy =
-    (shBars[shBars.length - 1]?.amount || 0) > 0 &&
-    (szBars[szBars.length - 1]?.amount || 0) > 0 &&
-    sentiment?.complete === true;
+  const isHealthy = shBars.length >= 5 && szBars.length >= 5 && sentiment?.complete === true;
 
   // 仅当两市成交额与涨跌停池全部完整时才做长缓存；若局部超时则仅缓存 20 秒便于自动自愈
   macroMemCache.set(cacheKey, { value: payload, expiresAt: Date.now() + (isHealthy ? 15 * 60 * 1000 : 20 * 1000) });
