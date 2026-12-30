@@ -30,7 +30,7 @@ import { analyzeF10Impact, fetchStockF10 } from './core/f10.js';
 import { generateDailyReview, saveReviewReport } from './core/review.js';
 import { loadStore, saveStore, STORE_FILE } from './store.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const __dirname = import.meta.url ? path.dirname(fileURLToPath(import.meta.url)) : process.cwd();
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
 
 const MIME_TYPES = {
@@ -1098,7 +1098,11 @@ export function createAppServer(options = {}) {
 
 // 直接运行时启动本地服务 + 后台静默预热 9 只持仓的分时与 5 分钟 K 线缓存（Windows 盘符大小写不敏感）
 const isDirectRun =
+  !process.env.NETLIFY &&
+  !process.env.VERCEL &&
+  !process.env.AWS_LAMBDA_FUNCTION_NAME &&
   process.argv[1] &&
+  import.meta.url &&
   path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase();
 if (isDirectRun) {
   const PORT = Number(process.env.PORT || 3888);
