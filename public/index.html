@@ -399,6 +399,20 @@
 
     <!-- TAB 6: 每日收盘复盘 -->
     <section id="tab-review" class="tab-panel">
+      <div class="card" style="margin-bottom:14px">
+        <div class="card-header">
+          <div>
+            <h2>🏆 近 5～10 日分时做 T 信号胜率成绩单（自动回测核验）</h2>
+            <div class="muted" style="margin-top:2px">严格零未来函数逐日回放近 5～10 个交易日真实 5 分钟 K 线，自动统计每只票分时卖T/买T发出后 30 分钟与收盘命中率及扣费净收益，胜率低的票自动标红建议停 T。</div>
+          </div>
+          <button id="btnRefreshScorecard" type="button" class="btn btn-primary btn-sm">🔄 刷新信号胜率</button>
+        </div>
+        <div id="scorecardSummaryKpis" class="pm-kpi-grid" style="margin-bottom:10px"></div>
+        <div id="scorecardTableWrap" class="table-wrap">
+          <div class="muted" style="padding:10px">点击「每日复盘」或右侧刷新按钮自动核算全部持仓的历史分时信号胜率...</div>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-header">
           <h2>每日收盘复盘与明日盘前计划草案</h2>

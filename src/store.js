@@ -33,6 +33,7 @@ export function createDefaultState() {
     account: { ...INITIAL_ACCOUNT },
     holdings: INITIAL_HOLDINGS.map((h) => ({ ...h })),
     watchlist: [{ code: '600036', name: '招商银行', addedAt: today }],
+    intradayOpenLegs: [],
     feeConfig: { ...DEFAULT_FEE_CONFIG },
     disciplineRules: { ...DEFAULT_DISCIPLINE_RULES },
     routerConfig: structuredClone(DEFAULT_ROUTER_CONFIG),

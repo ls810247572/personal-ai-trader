@@ -98,11 +98,21 @@
       </section>
     </main>
 
-    <!-- 右侧：当日分时做 T 主力诊断 + 盘前推演 + K 线辅助共振 -->
+    <!-- 右侧：半边T追踪 + 当日分时做 T 主力诊断 + 五档盘口 + 盘前推演 + K 线辅助共振 -->
     <aside class="k-drawer">
+      <div class="drawer-card" id="halfTCard">
+        <div class="drawer-head">🎯 半边 T 实时追踪（已卖/已买保利润）</div>
+        <div id="halfTTrackerBody"></div>
+      </div>
+
       <div class="drawer-card drawer-primary">
         <div class="drawer-head">⚡ 当日分时做 T 买卖点（主力）</div>
         <div id="intradayPanelBody"></div>
+      </div>
+
+      <div class="drawer-card">
+        <div class="drawer-head">📊 实时五档盘口 & 内外盘资金</div>
+        <div id="orderBookDrawerBody"><div class="muted" style="font-size:11.5px">等待实时五档快照...</div></div>
       </div>
 
       <div class="drawer-card">

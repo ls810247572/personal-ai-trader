@@ -199,6 +199,66 @@ export function parseTencentSnapshots(text) {
       const v = parseFloat(parts[idx]);
       return Number.isFinite(v) && parts[idx] !== '' ? v : null;
     };
+
+    // 解析实时五档盘口（买一~买五: 9~18，卖一~卖五: 19~28）与内外盘（外盘=主动买: 7，内盘=主动卖: 8）
+    const outerVol = Math.max(0, parseFloat(parts[7]) || 0);
+    const innerVol = Math.max(0, parseFloat(parts[8]) || 0);
+    const bids = [];
+    const asks = [];
+    for (let lv = 0; lv < 5; lv++) {
+      const bp = parseFloat(parts[9 + lv * 2]);
+      const bv = Math.max(0, parseFloat(parts[10 + lv * 2]) || 0);
+      if (Number.isFinite(bp) && bp > 0) bids.push({ level: lv + 1, price: round2(bp), vol: bv });
+      const ap = parseFloat(parts[19 + lv * 2]);
+      const av = Math.max(0, parseFloat(parts[20 + lv * 2]) || 0);
+      if (Number.isFinite(ap) && ap > 0) asks.push({ level: lv + 1, price: round2(ap), vol: av });
+    }
+    const bidVolTotal = bids.reduce((s, x) => s + x.vol, 0);
+    const askVolTotal = asks.reduce((s, x) => s + x.vol, 0);
+    const weibiPct = bidVolTotal + askVolTotal > 0 ? round2(((bidVolTotal - askVolTotal) / (bidVolTotal + askVolTotal)) * 100) : 0;
+    const activeTotal = outerVol + innerVol;
+    const activeNetVol = Math.round(outerVol - innerVol);
+    const activeRatioPct = activeTotal > 0 ? round2(((outerVol - innerVol) / activeTotal) * 100) : 0;
+
+    let pressureLabel = '盘口均衡';
+    let pressureTone = 'info';
+    if (weibiPct >= 30 && activeRatioPct >= 10) {
+      pressureLabel = '买盘托单+外盘主动吃货';
+      pressureTone = 'ok';
+    } else if (weibiPct <= -30 && activeRatioPct <= -10) {
+      pressureLabel = '卖盘压单+内盘主动砸盘';
+      pressureTone = 'danger';
+    } else if (activeRatioPct <= -18) {
+      pressureLabel = '内盘主动卖出占优';
+      pressureTone = 'danger';
+    } else if (activeRatioPct >= 18) {
+      pressureLabel = '外盘主动买入占优';
+      pressureTone = 'ok';
+    } else if (weibiPct >= 35) {
+      pressureLabel = '下方五档托单较厚';
+      pressureTone = 'ok';
+    } else if (weibiPct <= -35) {
+      pressureLabel = '上方五档压单较重';
+      pressureTone = 'warn';
+    }
+
+    const orderBook =
+      bids.length || asks.length || activeTotal > 0
+        ? {
+            bids,
+            asks,
+            bidVolTotal: Math.round(bidVolTotal),
+            askVolTotal: Math.round(askVolTotal),
+            weibiPct,
+            outerVol: Math.round(outerVol),
+            innerVol: Math.round(innerVol),
+            activeNetVol,
+            activeRatioPct,
+            pressureLabel,
+            pressureTone,
+          }
+        : null;
+
     out[code] = {
       code,
       name: parts[1] || code,
@@ -217,6 +277,7 @@ export function parseTencentSnapshots(text) {
       circMvYi: optNum(44),
       totalMvYi: optNum(45),
       pb: optNum(46),
+      orderBook,
       source: 'tencent',
       fetchedAt: new Date().toISOString(),
     };
@@ -741,5 +802,58 @@ export async function fetchHistoricalKlines(code, period = '5m', limit = 120) {
     return { ...cached, source: `${cached.source} (本地缓存)`, warning: errors.join('; ') };
   }
   throw new Error(`拉取 ${code} ${period} 历史 K 线失败: ${errors.join('; ')}`);
+  });
+}
+
+/**
+ * 拉取大盘指数当日实时分时（默认上证指数 sh000001），用于个股分时图叠加对照与大盘跳水风控联动
+ */
+export async function fetchIndexIntradayTrends(sym = 'sh000001') {
+  const cacheKey = `index_trends_${sym}`;
+  const memHit = getMemCache(cacheKey);
+  if (memHit) return memHit;
+
+  const closedDisk = getReusableClosedCache(cacheKey);
+  if (closedDisk && closedDisk.bars?.length > 0) {
+    setMemCache(cacheKey, closedDisk);
+    return closedDisk;
+  }
+
+  return withInFlight(cacheKey, async () => {
+    try {
+      const url = `https://ifzq.gtimg.cn/appstock/app/minute/query?code=${encodeURIComponent(sym)}`;
+      const resp = await fetchWithTimeout(url, { Referer: 'https://gu.qq.com/' }, 2200);
+      const json = await resp.json();
+      const rawBars = parseTencentMinuteTrends(json, sym);
+      const qtArr = json?.data?.[sym]?.qt?.[sym];
+      const prevClose = parseFloat(qtArr?.[4]) || rawBars[0]?.open || 0;
+      if (rawBars.length > 0 && prevClose > 0) {
+        const bars = rawBars.map((b) => ({
+          time: b.time,
+          close: round2(b.close),
+          pct: round2(((b.close - prevClose) / prevClose) * 100),
+        }));
+        const latest = bars[bars.length - 1];
+        const bar5mAgo = bars[Math.max(0, bars.length - 6)];
+        const payload = {
+          sym,
+          name: sym === 'sh000001' ? '上证指数' : sym,
+          prevClose: round2(prevClose),
+          currentPrice: latest.close,
+          currentPct: latest.pct,
+          change5mPct: round2(latest.pct - (bar5mAgo?.pct ?? latest.pct)),
+          bars,
+          source: 'tencent',
+          fetchedAt: new Date().toISOString(),
+        };
+        setMemCache(cacheKey, payload);
+        writeCache(cacheKey, payload);
+        return payload;
+      }
+    } catch {}
+
+    const cached = readCache(cacheKey);
+    if (cached && cached.bars?.length > 0) return cached;
+    return { sym, name: '上证指数', prevClose: 0, currentPrice: 0, currentPct: 0, change5mPct: 0, bars: [], source: 'none' };
   });
 }

@@ -52,6 +52,7 @@ function showToast(title, body, high = false) {
 }
 
 let preMarketReportCache = null;
+let scorecardCache = null;
 
 function activateTab(tabName) {
   const btn = document.querySelector(`#mainTabs .tab[data-tab="${tabName}"]`);
@@ -63,6 +64,9 @@ function activateTab(tabName) {
   panel.classList.add('active');
   if (tabName === 'premarket' && !preMarketReportCache) {
     loadPreMarketReport(false);
+  }
+  if (tabName === 'review' && !scorecardCache) {
+    loadSignalScorecard(false);
   }
 }
 
@@ -233,6 +237,90 @@ window.fillCalcFromPreMarket = async (code, sellPrice, buyPrice, shares) => {
   await runTCalc();
   showToast('已填入盘前参考区间', `${code} 卖 ${Number(sellPrice).toFixed(2)} / 买 ${Number(buyPrice).toFixed(2)}（${shares}股）`);
 };
+
+function renderSignalScorecard(sc) {
+  scorecardCache = sc;
+  const kpiBox = document.getElementById('scorecardSummaryKpis');
+  const tblBox = document.getElementById('scorecardTableWrap');
+  if (kpiBox) {
+    kpiBox.innerHTML = `
+      <div class="pm-kpi">
+        <div class="pm-kpi-label">近 5～10 日实战信号总数</div>
+        <div class="pm-kpi-val">${sc.totalSignals} 次</div>
+        <div class="pm-kpi-sub">覆盖 ${sc.stockCount} 只持仓标的</div>
+      </div>
+      <div class="pm-kpi">
+        <div class="pm-kpi-label">发出后 30 分钟命中率</div>
+        <div class="pm-kpi-val ${sc.overallWinRate30mPct >= 55 ? 'up' : 'down'}">${sc.overallWinRate30mPct ?? '--'}%</div>
+        <div class="pm-kpi-sub">收盘同口径命中率 ${sc.overallWinRateClosePct ?? '--'}%</div>
+      </div>
+      <div class="pm-kpi">
+        <div class="pm-kpi-label">按信号做 T 扣费累计净赚</div>
+        <div class="pm-kpi-val ${colorClass(sc.totalNetPnl)}">${fmtSigned(sc.totalNetPnl, ' 元')}</div>
+        <div class="pm-kpi-sub">已扣万 2.5（最低 5 元佣金）+ 印花税</div>
+      </div>
+      <div class="pm-kpi">
+        <div class="pm-kpi-label">胜率筛选建议</div>
+        <div class="pm-kpi-val" style="font-size:13px">${sc.stopTCodes?.length ? `🚫 建议停T ${sc.stopTCodes.length} 只` : '✅ 暂无明显拖后腿标的'}</div>
+        <div class="pm-kpi-sub">${sc.stopTCodes?.length ? sc.stopTCodes.join('、') : (sc.recommendedCodes?.length ? `优先做T：${sc.recommendedCodes.slice(0, 3).join('、')}` : '继续观察')}</div>
+      </div>
+    `;
+  }
+  if (tblBox) {
+    const rows = (sc.items || [])
+      .map(
+        (it) => `<tr>
+          <td><strong>${it.name}</strong> <span class="muted">${it.code}</span></td>
+          <td>${it.daysEvaluated} 日</td>
+          <td>${it.signalCount} 次（卖${it.sellCount}/买${it.buyCount}）</td>
+          <td class="${it.winRate30mPct >= 60 ? 'up' : it.winRate30mPct != null && it.winRate30mPct < 45 ? 'down' : ''}"><strong>${it.winRate30mPct != null ? `${it.winRate30mPct}%` : '--'}</strong> (${it.hit30m}/${it.signalCount})</td>
+          <td>${it.winRateClosePct != null ? `${it.winRateClosePct}%` : '--'}</td>
+          <td class="${colorClass(it.totalEstNetPnl)}"><strong>${fmtSigned(it.totalEstNetPnl, ' 元')}</strong></td>
+          <td><span class="${badgeToneCls(it.verdictTone)}">${it.verdict}</span></td>
+        </tr>`
+      )
+      .join('');
+    tblBox.innerHTML = `
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>标的</th>
+            <th>回放天数</th>
+            <th>实战信号数</th>
+            <th>30分钟命中率</th>
+            <th>收盘胜率</th>
+            <th>扣费净收益估算</th>
+            <th>系统淘汰/保留判定</th>
+          </tr>
+        </thead>
+        <tbody>${rows || '<tr><td colspan="7" class="muted">暂无可评估持仓</td></tr>'}</tbody>
+      </table>
+    `;
+  }
+}
+
+async function loadSignalScorecard(forceRefresh = false) {
+  const btn = document.getElementById('btnRefreshScorecard');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '回放核算中...';
+  }
+  try {
+    const sc = await api(`/api/review/scorecard${forceRefresh ? '?refresh=1' : ''}`);
+    renderSignalScorecard(sc);
+    if (forceRefresh) {
+      showToast('信号胜率成绩单已更新', `共核验 ${sc.totalSignals} 个分时信号，30分钟命中率 ${sc.overallWinRate30mPct ?? '--'}%。`);
+    }
+  } catch (err) {
+    const tblBox = document.getElementById('scorecardTableWrap');
+    if (tblBox) tblBox.innerHTML = `<div class="up" style="padding:10px">❌ 信号胜率核算失败：${err.message}</div>`;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🔄 刷新信号胜率';
+    }
+  }
+}
 
 async function loadPreMarketReport(forceRefresh = false) {
   const btn = document.getElementById('btnRefreshPremarket');
@@ -1558,8 +1646,11 @@ async function init() {
   document.getElementById('btnTestL2')?.addEventListener('click', () => testLlmLayer('layer2'));
   document.getElementById('btnTestL3')?.addEventListener('click', () => testLlmLayer('layer3'));
   document.getElementById('btnRefreshPremarket')?.addEventListener('click', () => loadPreMarketReport(true));
+  document.getElementById('btnRefreshScorecard')?.addEventListener('click', () => loadSignalScorecard(true));
   if (window.location.hash === '#premarket') {
     activateTab('premarket');
+  } else if (window.location.hash === '#review') {
+    activateTab('review');
   }
 }
 

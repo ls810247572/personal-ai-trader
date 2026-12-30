@@ -15,6 +15,7 @@ import { generateIntradayBars, parseEastmoneyCsv, SCENARIOS } from './core/simul
 import {
   CACHE_DIR,
   fetchHistoricalKlines,
+  fetchIndexIntradayTrends,
   fetchIntradayTrends,
   fetchLiveSnapshots,
   getAShareMarketSession,
@@ -32,8 +33,9 @@ import {
   buildPreMarketPlan,
   fetchMarketMacroContext,
   generatePreMarketReport,
+  getBeijingDateStr,
 } from './core/premarket.js';
-import { generateDailyReview, saveReviewReport } from './core/review.js';
+import { evaluateIntradaySignalScorecard, generateDailyReview, saveReviewReport } from './core/review.js';
 import { loadStore, saveStore, STORE_FILE } from './store.js';
 
 const SERVER_DIR = import.meta.url ? path.dirname(fileURLToPath(import.meta.url)) : process.cwd();
@@ -112,6 +114,7 @@ function sanitizeRouterConfig(cfg) {
 export function createRequestHandler({ storePath = STORE_FILE } = {}) {
   let state = loadStore(storePath);
   const premarketMem = new Map();
+  let scorecardMem = null;
 
   function readCachedDailyBars(code) {
     try {
@@ -299,6 +302,7 @@ export function createRequestHandler({ storePath = STORE_FILE } = {}) {
       },
       holdings: enrichedHoldings,
       watchlist: state.watchlist || [],
+      intradayOpenLegs: (state.intradayOpenLegs || []).filter((leg) => leg.date === getBeijingDateStr()),
       buySellPlans,
       analyses,
       plans: state.plans,
@@ -393,18 +397,20 @@ export function createRequestHandler({ storePath = STORE_FILE } = {}) {
 
       async function buildStockIntradayResponse(code, view) {
         let holding = view.holdings.find((h) => h.code === code);
-        const trendData = await fetchIntradayTrends(code);
         const liveSnaps = state.simulation.liveSnapshots || {};
         let snap = liveSnaps[code];
 
+        const [trendData, idxTrends, freshSnapRes] = await Promise.all([
+          fetchIntradayTrends(code),
+          fetchIndexIntradayTrends('sh000001').catch(() => ({ bars: [] })),
+          !snap?.orderBook ? fetchLiveSnapshots([code]).catch(() => null) : Promise.resolve(null),
+        ]);
+        if (freshSnapRes?.snapshots?.[code]) {
+          snap = freshSnapRes.snapshots[code];
+          state.simulation.liveSnapshots = { ...(state.simulation.liveSnapshots || {}), [code]: snap };
+        }
+
         if (!holding) {
-          if (!snap) {
-            try {
-              const sRes = await fetchLiveSnapshots([code]);
-              snap = sRes.snapshots?.[code] || null;
-              if (snap) state.simulation.liveSnapshots = { ...liveSnaps, [code]: snap };
-            } catch {}
-          }
           const wlItem = (state.watchlist || []).find((w) => w.code === code);
           const lastPrice = trendData.bars?.[trendData.bars.length - 1]?.close || snap?.price || 10;
           holding = {
@@ -432,11 +438,23 @@ export function createRequestHandler({ storePath = STORE_FILE } = {}) {
                 });
               })();
 
+        const pmHit = premarketMem.get(`pm_one_${code}`);
+        const preMarketContext = pmHit?.data?.plan
+          ? {
+              allowForwardT: pmHit.data.plan.allowForwardT,
+              macroRegime: pmHit.data.macroEnv?.regime || 'RANGE_ROTATION',
+              biasLabel: pmHit.data.plan.biasLabel,
+            }
+          : null;
+
         const payload = buildIntradayTPayload({
           holding,
           bars,
           prevClose: trendData.prevClose || holding.prevClose,
           feeConfig: state.feeConfig,
+          indexBars: idxTrends?.bars || [],
+          orderBook: snap?.orderBook || null,
+          preMarketContext,
         });
         return {
           ...payload,
@@ -643,6 +661,102 @@ export function createRequestHandler({ storePath = STORE_FILE } = {}) {
         );
         const items = settled.filter((r) => r.status === 'fulfilled' && r.value).map((r) => r.value);
         return sendJson(res, 200, { count: items.length, items });
+      }
+
+      if (pathname === '/api/intraday/leg' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const code = String(body.code || '').replace(/\D/g, '').padStart(6, '0');
+        const entryPrice = Number(body.entryPrice);
+        const shares = Math.max(100, Math.round(Number(body.shares || 300) / 100) * 100);
+        const legSide = body.legSide === 'BOUGHT_FIRST' ? 'BOUGHT_FIRST' : 'SOLD_FIRST';
+        if (code.length !== 6 || !Number.isFinite(entryPrice) || entryPrice <= 0) {
+          return sendJson(res, 400, { error: '请输入有效的股票代码、成交价与股数' });
+        }
+        const today = getBeijingDateStr();
+        const holding = state.holdings.find((h) => h.code === code) || (state.watchlist || []).find((w) => w.code === code);
+        const leg = {
+          id: `leg_${Date.now()}_${code}`,
+          date: today,
+          code,
+          name: body.name || holding?.name || code,
+          legSide,
+          entryPrice: round2(entryPrice),
+          shares,
+          entryTime: new Date().toTimeString().slice(0, 5),
+          note: String(body.note || '').trim(),
+        };
+        state.intradayOpenLegs = (state.intradayOpenLegs || []).filter((x) => x.date === today && x.code !== code);
+        state.intradayOpenLegs.unshift(leg);
+        saveStore(state, storePath);
+        return sendJson(res, 201, { leg, intradayOpenLegs: state.intradayOpenLegs });
+      }
+
+      if (pathname === '/api/intraday/leg/close' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const closePrice = Number(body.closePrice);
+        if (!Number.isFinite(closePrice) || closePrice <= 0) {
+          return sendJson(res, 400, { error: '请输入有效的回补/卖出成交价' });
+        }
+        state.intradayOpenLegs = state.intradayOpenLegs || [];
+        const idx = state.intradayOpenLegs.findIndex((x) => x.id === body.id || x.code === body.code);
+        if (idx < 0) return sendJson(res, 404, { error: '未找到对应的半边 T 记录' });
+        const leg = state.intradayOpenLegs[idx];
+        const holding = state.holdings.find((h) => h.code === leg.code);
+        const isReverse = leg.legSide === 'SOLD_FIRST';
+        const trip = calculateRoundTripT({
+          sellPrice: isReverse ? leg.entryPrice : closePrice,
+          buyPrice: isReverse ? closePrice : leg.entryPrice,
+          shares: leg.shares,
+          baseShares: holding?.shares || leg.shares,
+          costPrice: holding?.costPrice || leg.entryPrice,
+          feeConfig: state.feeConfig,
+          useSlippage: false,
+        });
+        const entry = {
+          id: `tclose_${Date.now()}`,
+          dealNo: `HALF_T_${Date.now()}`,
+          date: getBeijingDateStr(),
+          code: leg.code,
+          name: leg.name,
+          side: isReverse ? 'buy' : 'sell',
+          price: round2(closePrice),
+          shares: leg.shares,
+          fee: trip.totalFees,
+          status: 'filled',
+          planTag: 'planned',
+          pnl: trip.netProfit,
+          note: `${isReverse ? '反T闭环' : '正T闭环'}：${leg.entryPrice}→${round2(closePrice)}（${leg.shares}股，扣费 ¥${trip.totalFees}，净赚 ${trip.netProfit >= 0 ? '+' : ''}${trip.netProfit} 元）`,
+          source: 'half_t_tracker',
+        };
+        state.journal.unshift(entry);
+        state.intradayOpenLegs.splice(idx, 1);
+        saveStore(state, storePath);
+        return sendJson(res, 200, { closedLeg: leg, trip, journalEntry: entry, intradayOpenLegs: state.intradayOpenLegs });
+      }
+
+      if (pathname.startsWith('/api/intraday/leg/') && req.method === 'DELETE') {
+        const id = decodeURIComponent(pathname.split('/').pop() || '');
+        state.intradayOpenLegs = (state.intradayOpenLegs || []).filter((x) => x.id !== id && x.code !== id);
+        saveStore(state, storePath);
+        return sendJson(res, 200, { intradayOpenLegs: state.intradayOpenLegs });
+      }
+
+      if (pathname === '/api/review/scorecard' && req.method === 'GET') {
+        const forceRefresh = url.searchParams.get('refresh') === '1';
+        const sigKey = state.holdings.map((h) => h.code).join(',');
+        if (!forceRefresh && scorecardMem && scorecardMem.sigKey === sigKey && Date.now() < scorecardMem.expiresAt) {
+          return sendJson(res, 200, scorecardMem.data);
+        }
+        const targets = state.holdings.length
+          ? state.holdings
+          : (state.watchlist || []).map((w) => ({ code: w.code, name: w.name, shares: 300, costPrice: 0 }));
+        const data = await evaluateIntradaySignalScorecard({
+          holdings: targets,
+          fetchKlinesFn: fetchHistoricalKlines,
+          feeConfig: state.feeConfig,
+        });
+        scorecardMem = { sigKey, data, expiresAt: Date.now() + 20 * 60 * 1000 };
+        return sendJson(res, 200, data);
       }
 
       if (pathname === '/api/premarket' && req.method === 'GET') {

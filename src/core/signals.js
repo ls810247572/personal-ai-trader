@@ -608,13 +608,70 @@ export function buildKlineChartPayload({
  *  - 硬门禁：放量创新高逼空防卖飞、放量新低杀跌防接飞刀、14:45后不新开反T卖单
  *  - 自动区分「可覆盖万 2.5 手续费的实战做T信号（卖T/买T）」与「窄幅震荡结构参考点（高/低，附手续费空间提醒）」
  */
-export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeConfig = DEFAULT_FEE_CONFIG }) {
+export function buildIntradayTPayload({
+  holding,
+  bars = [],
+  prevClose = 0,
+  feeConfig = DEFAULT_FEE_CONFIG,
+  indexBars = [],
+  orderBook = null,
+  preMarketContext = null,
+}) {
   const refPrev = prevClose > 0 ? prevClose : holding.prevClose || bars[0]?.open || 1;
   const latest = bars.length ? bars[bars.length - 1] : null;
   const currentPrice = latest ? latest.close : holding.currentPrice || refPrev;
   const currentVwap = latest && latest.vwap > 0 ? latest.vwap : currentPrice;
   const vwapDevPct = currentVwap > 0 ? round2(((currentPrice - currentVwap) / currentVwap) * 100) : 0;
   const changePct = refPrev > 0 ? round2(((currentPrice - refPrev) / refPrev) * 100) : 0;
+
+  // 盘前推演风控硬耦合（全部基于前一完整交易日收盘数据，盘中全天固定，100% 零未来函数）
+  const pmRestrictBuy = Boolean(preMarketContext && preMarketContext.allowForwardT === false);
+  const pmAttackMode = Boolean(preMarketContext && preMarketContext.macroRegime === 'VOLUME_ATTACK');
+  const sellThreshold = pmAttackMode ? 68 : pmRestrictBuy ? 58 : 62;
+  const buyThreshold = pmRestrictBuy ? 72 : 62;
+  const preSellThreshold = Math.max(46, sellThreshold - 12);
+  const preBuyThreshold = Math.max(48, buyThreshold - 12);
+  const preMarketCoupling = preMarketContext
+    ? {
+        active: true,
+        allowForwardT: preMarketContext.allowForwardT !== false,
+        macroRegime: preMarketContext.macroRegime || 'RANGE_ROTATION',
+        biasLabel: preMarketContext.biasLabel || '',
+        sellThreshold,
+        buyThreshold,
+        note: pmRestrictBuy
+          ? `盘前风控硬联动：买T门槛抬高至 ≥${buyThreshold} 分且须确认止跌结构，卖T放宽至 ≥${sellThreshold} 分`
+          : pmAttackMode
+            ? `盘前放量进攻联动：卖T门槛抬高至 ≥${sellThreshold} 分防早早卖飞`
+            : `盘前震荡联动：买卖T标准门槛 ≥${sellThreshold}/${buyThreshold} 分`,
+      }
+    : {
+        active: false,
+        allowForwardT: true,
+        macroRegime: 'RANGE_ROTATION',
+        biasLabel: '',
+        sellThreshold,
+        buyThreshold,
+        note: '标准盘中阈值（≥62 分触发买卖 T）',
+      };
+
+  // 构建上证指数分时时间索引（仅按时间前缀对齐，绝不前视）
+  const cleanIdxBars = Array.isArray(indexBars) ? indexBars.filter((x) => x && x.time && Number.isFinite(x.pct)) : [];
+  const lookupIndexAtTime = (hhmm) => {
+    if (!cleanIdxBars.length) return null;
+    let matchIdx = -1;
+    for (let j = 0; j < cleanIdxBars.length; j++) {
+      if (cleanIdxBars[j].time <= hhmm) matchIdx = j;
+      else break;
+    }
+    if (matchIdx < 0) return null;
+    const cur = cleanIdxBars[matchIdx];
+    const prev5 = cleanIdxBars[Math.max(0, matchIdx - 5)];
+    return {
+      pct: cur.pct,
+      delta5m: round2(cur.pct - (prev5?.pct ?? cur.pct)),
+    };
+  };
 
   const dayHigh = bars.length ? Math.max(...bars.map((b) => b.high || b.close)) : currentPrice;
   const dayLow = bars.length ? Math.min(...bars.map((b) => b.low || b.close)) : currentPrice;
@@ -820,13 +877,25 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
 
     let sellScore = s1 + s2 + s3 + s4 + s5;
     let sellGate = '';
-    // 防卖飞门禁：正在放量创日内新高逼空中，或单边强势推升未拐头，等待滞涨拐头再卖
+    // 大盘实时分时联动（严格前缀：只读取 <= 当前分钟的上证分时斜率）
+    const idxAtI = lookupIndexAtTime(b.time || '15:00');
+    const idxPctAtI = idxAtI ? idxAtI.pct : null;
+    const idxDelta5m = idxAtI ? idxAtI.delta5m : 0;
+    const relativeAlphaAtI = idxPctAtI !== null ? round2(changePctAtI - idxPctAtI) : null;
+
+    if (idxAtI && idxDelta5m <= -0.22 && pos >= 65) {
+      sellScore += 6; // 大盘 5 分钟急跳水，高位加快反 T 兑现
+    }
+    // 防卖飞门禁：正在放量创日内新高逼空中，或单边强势推升未拐头，或大盘 5 分钟急拉护盘
     if (p >= soFarHigh && p > prev1 && volRatio3m >= 1.15 && dev < 2.4) {
       sellScore = Math.min(54, sellScore);
       sellGate = '分时放量创新高逼空中，已压制卖T防卖飞';
     } else if (isStrongSqueezeUp) {
       sellScore = Math.min(46, sellScore);
       sellGate = '单边强势沿均价线逼空推升，已压制卖T防卖飞';
+    } else if (idxAtI && idxDelta5m >= 0.22 && dev >= 0 && !turningDown) {
+      sellScore = Math.min(54, sellScore);
+      sellGate = `上证指数5分钟急拉(+${idxDelta5m}%)护盘，暂缓卖T防卖飞`;
     }
     if ((b.time || '') >= '14:45') {
       sellScore = Math.min(48, sellScore);
@@ -885,6 +954,13 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
 
     let buyScore = b1 + b2 + b3 + b4 + b5;
     let buyGate = '';
+    // 大盘实时分时联动：大盘 5 分钟急跳水时严控接飞刀；大盘急拉企稳时增强底部买 T 信心
+    if (idxAtI && idxDelta5m <= -0.22) {
+      buyScore = Math.min(48, buyScore);
+      buyGate = `上证指数5分钟急跳水(${idxDelta5m}%)，暂缓买T防被大盘拖累`;
+    } else if (idxAtI && idxDelta5m >= 0.22 && pos <= 30 && !isWaterfallDown) {
+      buyScore += 5;
+    }
     // 强防接飞刀门禁 1：单边下杀/阴跌体制（持续压在均价线下方且未形成止跌底），强制屏蔽买T与挂买预警
     if (isWaterfallDown) {
       buyScore = Math.min(42, buyScore);
@@ -901,7 +977,59 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
       buyScore = Math.min(46, buyScore);
       buyGate = buyGate || '弱势股未企稳拐头，仅限先卖后买回补';
     }
+
+    // 第 6 实时因子：五档盘口委比 + 内外盘主力资金（仅校准最新实时帧，绝不篡改历史分钟标记！）
+    let obSellAdj = 0;
+    let obBuyAdj = 0;
+    let obSellDesc = '未接入实时五档';
+    let obBuyDesc = '未接入实时五档';
+    const isLatestFrame = i === bars.length - 1;
+    if (isLatestFrame && orderBook) {
+      const wb = Number(orderBook.weibiPct || 0);
+      const ar = Number(orderBook.activeRatioPct || 0);
+      if (wb <= -30 && ar <= -10) {
+        obSellAdj = 8;
+        obBuyAdj = -6;
+      } else if (ar <= -18 || wb <= -35) {
+        obSellAdj = 5;
+        obBuyAdj = -4;
+      } else if (wb >= 30 && ar >= 10) {
+        obBuyAdj = 8;
+        obSellAdj = -6;
+      } else if (ar >= 18 || wb >= 35) {
+        obBuyAdj = 5;
+        obSellAdj = -4;
+      }
+      if (obSellAdj !== 0) sellScore = clamp(sellScore + obSellAdj, 0, 100);
+      if (obBuyAdj !== 0 && !buyGate) buyScore = clamp(buyScore + obBuyAdj, 0, 100);
+      obSellDesc = `委比 ${wb >= 0 ? '+' : ''}${wb}% · 内外盘净买 ${ar >= 0 ? '+' : ''}${ar}%（${orderBook.pressureLabel}）`;
+      obBuyDesc = obSellDesc;
+    }
     buyScore = clamp(buyScore, 0, 100);
+
+    const sellFactorsList = [
+      { name: '偏离均价(VWAP)', score: s1, max: 30, detail: `现价偏离黄线 ${dev >= 0 ? '+' : ''}${round2(dev)}%（参考阈值 +${round2(adaptDev)}%）` },
+      { name: '日内区间高位', score: s2, max: 25, detail: `处于分时波段 ${round2(pos)}% 高位分位` },
+      { name: '冲高拐头确认', score: s3, max: 25, detail: s3Desc },
+      { name: '分时量价滞涨', score: s4, max: 10, detail: s4Desc },
+      { name: '1分钟短线超买', score: s5, max: 10, detail: `1m RSI(9)=${rsi1m}` },
+    ];
+    const buyFactorsList = [
+      { name: '偏离/回踩均价', score: b1, max: 30, detail: b1Desc },
+      { name: '日内区间低位', score: b2, max: 25, detail: `处于分时波段 ${round2(pos)}% 低位分位` },
+      { name: '止跌企稳拐头', score: b3, max: 25, detail: b3Desc },
+      { name: '缩量止跌/承接', score: b4, max: 10, detail: b4Desc },
+      { name: '1分钟短线超卖', score: b5, max: 10, detail: `1m RSI(9)=${rsi1m}` },
+    ];
+    if (isLatestFrame && orderBook) {
+      sellFactorsList.push({ name: '五档盘口&内外盘', score: Math.max(0, obSellAdj), max: 8, detail: obSellDesc });
+      buyFactorsList.push({ name: '五档盘口&内外盘', score: Math.max(0, obBuyAdj), max: 8, detail: obBuyDesc });
+    }
+    if (isLatestFrame && idxAtI) {
+      const alphaDesc = `上证 ${idxPctAtI >= 0 ? '+' : ''}${idxPctAtI}%（5m ${idxDelta5m >= 0 ? '+' : ''}${idxDelta5m}%）· 相对大盘 ${relativeAlphaAtI >= 0 ? '+' : ''}${relativeAlphaAtI}%`;
+      sellFactorsList.push({ name: '大盘分时联动', score: idxDelta5m <= -0.22 ? 6 : 0, max: 6, detail: alphaDesc });
+      buyFactorsList.push({ name: '大盘分时联动', score: idxDelta5m >= 0.22 ? 5 : 0, max: 6, detail: alphaDesc });
+    }
 
     return {
       devPct: round2(dev),
@@ -916,24 +1044,15 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
       isStrongSqueezeUp,
       hasBaseStructure,
       barsSinceLow,
+      idxPctAtI,
+      idxDelta5m,
+      relativeAlphaAtI,
       sellScore,
       buyScore,
       sellGate,
       buyGate,
-      sellFactors: [
-        { name: '偏离均价(VWAP)', score: s1, max: 30, detail: `现价偏离黄线 ${dev >= 0 ? '+' : ''}${round2(dev)}%（参考阈值 +${round2(adaptDev)}%）` },
-        { name: '日内区间高位', score: s2, max: 25, detail: `处于分时波段 ${round2(pos)}% 高位分位` },
-        { name: '冲高拐头确认', score: s3, max: 25, detail: s3Desc },
-        { name: '分时量价滞涨', score: s4, max: 10, detail: s4Desc },
-        { name: '1分钟短线超买', score: s5, max: 10, detail: `1m RSI(9)=${rsi1m}` },
-      ],
-      buyFactors: [
-        { name: '偏离/回踩均价', score: b1, max: 30, detail: b1Desc },
-        { name: '日内区间低位', score: b2, max: 25, detail: `处于分时波段 ${round2(pos)}% 低位分位` },
-        { name: '止跌企稳拐头', score: b3, max: 25, detail: b3Desc },
-        { name: '缩量止跌/承接', score: b4, max: 10, detail: b4Desc },
-        { name: '1分钟短线超卖', score: b5, max: 10, detail: `1m RSI(9)=${rsi1m}` },
-      ],
+      sellFactors: sellFactorsList,
+      buyFactors: buyFactorsList,
       sellReason: s3 >= 14 ? `${s3Desc} · 偏离均价 ${dev >= 0 ? '+' : ''}${round2(dev)}%` : `高位偏离均价 +${round2(dev)}% (${round2(pos)}%分位)`,
       buyReason: b3 >= 14 ? `${b3Desc} · 偏离均价 ${dev >= 0 ? '+' : ''}${round2(dev)}%` : `${b1Desc} (${round2(pos)}%分位)`,
     };
@@ -975,12 +1094,12 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
     const isNarrowAtPoint = Math.max(ev.soFarAmp, fullSoFarAmp) < minProfitableAmpAtOpen;
     const repeatStep = Math.max(0.009, (ev.adaptDev || 0.5) / 100);
 
-    // 严格防刷屏与防接飞刀/卖飞：任何风控门禁激活时绝不发图上买卖点标记
+    // 严格防刷屏与防接飞刀/卖飞：任何风控门禁激活时绝不发图上买卖点标记（动态承接盘前推演硬阈值）
     const canEmitSell =
       !ev.sellGate &&
-      ev.sellScore >= 62 &&
+      ev.sellScore >= sellThreshold &&
       ev.sellScore >= ev.buyScore + 12 &&
-      (ev.turningDown || ev.sellScore >= 76) &&
+      (ev.turningDown || ev.sellScore >= Math.max(76, sellThreshold + 12)) &&
       (b.time || '') < '14:45' &&
       (lastSide !== 'S'
         ? i - lastBuyIdx >= 10 && i - lastSellIdx >= 16
@@ -988,9 +1107,10 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
 
     const canEmitBuy =
       !ev.buyGate &&
-      ev.buyScore >= 62 &&
+      ev.buyScore >= buyThreshold &&
       ev.buyScore >= ev.sellScore + 12 &&
-      (ev.turningUp || ev.buyScore >= 76) &&
+      (!pmRestrictBuy || ev.hasBaseStructure) &&
+      (ev.turningUp || ev.buyScore >= Math.max(76, buyThreshold + 10)) &&
       (lastSide !== 'B'
         ? i - lastSellIdx >= 10 && i - lastBuyIdx >= 16
         : sameSideStreak < 2 && i - lastBuyIdx >= 25 && b.close <= lastBuyPrice * (1 - repeatStep));
@@ -1144,10 +1264,10 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
   const sellBlocked = Boolean(latestEval?.sellGate) || Boolean(latestEval?.isStrongSqueezeUp);
   let preAlert = null;
   if (canCoverFee) {
-    const nearSell = !sellBlocked && latestTime < '14:45' && intradaySellScore >= 48 && (distToTSellPct <= 0.3 || intradaySellScore >= 52);
-    const nearBuy = !buyBlocked && intradayBuyScore >= 48 && (distToTBuyPct <= 0.3 || intradayBuyScore >= 52);
+    const nearSell = !sellBlocked && latestTime < '14:45' && intradaySellScore >= preSellThreshold && (distToTSellPct <= 0.3 || intradaySellScore >= preSellThreshold + 4);
+    const nearBuy = !buyBlocked && intradayBuyScore >= preBuyThreshold && (distToTBuyPct <= 0.3 || intradayBuyScore >= preBuyThreshold + 4);
     if (nearSell && intradaySellScore >= intradayBuyScore) {
-      const isTrig = intradaySellScore >= 62;
+      const isTrig = intradaySellScore >= sellThreshold;
       preAlert = {
         side: 'S',
         level: isTrig ? 'TRIGGER' : 'PRE',
@@ -1162,7 +1282,7 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
           : `现价 ${currentPrice.toFixed(2)} 距卖T区(${tSellLow.toFixed(2)})仅 ${Math.max(0, distToTSellPct)}%，可提前切到东方财富准备挂卖 ${suggestShares} 股！`,
       };
     } else if (nearBuy && intradayBuyScore > intradaySellScore) {
-      const isTrig = intradayBuyScore >= 62;
+      const isTrig = intradayBuyScore >= buyThreshold;
       preAlert = {
         side: 'B',
         level: isTrig ? 'TRIGGER' : 'PRE',
@@ -1178,6 +1298,10 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
       };
     }
   }
+
+  const latestIdxPct = latestEval?.idxPctAtI ?? (cleanIdxBars.length ? cleanIdxBars[cleanIdxBars.length - 1].pct : null);
+  const latestIdxDelta5m = latestEval?.idxDelta5m ?? 0;
+  const relativeAlphaPct = latestIdxPct !== null ? round2(changePct - latestIdxPct) : null;
 
   return {
     code: holding.code,
@@ -1209,6 +1333,19 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
     suggestShares,
     estNetProfit: estIntradayTrip.netProfit,
     estFees: estIntradayTrip.totalFees,
+    sellThreshold,
+    buyThreshold,
+    preMarketCoupling,
+    orderBook,
+    indexContext: cleanIdxBars.length
+      ? {
+          name: '上证指数',
+          currentPct: latestIdxPct,
+          change5mPct: latestIdxDelta5m,
+          relativeAlphaPct,
+          bars: cleanIdxBars,
+        }
+      : null,
     recommendedTMode,
     recommendedTLabel,
     recommendedTTone,

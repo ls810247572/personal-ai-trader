@@ -241,3 +241,31 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(-
   from { opacity: 0; transform: translateY(12px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+/* 实时五档盘口 & 内外盘资金 */
+.ob-head-stats { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; font-size: 11px; }
+.ob-rows { display: flex; flex-direction: column; gap: 2px; font-variant-numeric: tabular-nums; font-size: 11px; }
+.ob-row { position: relative; display: grid; grid-template-columns: 34px 1fr 56px; align-items: center; padding: 2px 5px; border-radius: 4px; overflow: hidden; }
+.ob-bar { position: absolute; right: 0; top: 0; bottom: 0; pointer-events: none; }
+.ob-bar.ask { background: rgba(34, 197, 94, 0.16); }
+.ob-bar.bid { background: rgba(239, 68, 68, 0.16); }
+.ob-row span { position: relative; z-index: 1; }
+.ob-vol { text-align: right; color: #cbd5e1; }
+.ob-divider { height: 1px; background: rgba(148, 163, 184, 0.25); margin: 3px 0; }
+.ob-meter-wrap { margin-top: 7px; font-size: 11px; }
+.ob-meter { height: 7px; border-radius: 99px; background: #1e293b; overflow: hidden; display: flex; margin-top: 3px; }
+.ob-meter-outer { background: #ef4444; }
+.ob-meter-inner { background: #22c55e; }
+
+/* 半边 T 实时追踪卡片 */
+.ht-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-bottom: 6px; }
+.ht-input { background: #0f172a; border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 4px 7px; font-size: 11.5px; width: 100%; }
+.ht-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.ht-btn { border: none; border-radius: 6px; padding: 5px 8px; font-size: 11.5px; font-weight: 700; cursor: pointer; color: #fff; }
+.ht-btn.sell { background: #b91c1c; }
+.ht-btn.sell:hover { background: #dc2626; }
+.ht-btn.buy { background: #15803d; }
+.ht-btn.buy:hover { background: #16a34a; }
+.ht-btn.ghost { background: #1e293b; border: 1px solid var(--border); color: #cbd5e1; }
+.ht-active-box { background: rgba(15, 23, 42, 0.75); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 8px; padding: 8px; font-size: 11.5px; line-height: 1.5; }
+.ht-profit-warn { background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.45); color: #fde68a; border-radius: 6px; padding: 5px 7px; margin: 6px 0; font-size: 11px; }

@@ -5,7 +5,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { round2 } from './fees.js';
+import { calculateRoundTripT, DEFAULT_FEE_CONFIG, round2 } from './fees.js';
+import { buildIntradayTPayload } from './signals.js';
 
 const REVIEW_MODULE_DIR = import.meta.url ? path.dirname(fileURLToPath(import.meta.url)) : process.cwd();
 const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME);
@@ -107,4 +108,165 @@ export function saveReviewReport(review) {
   const filePath = path.join(REPORTS_DIR, `${review.date}-复盘报告.md`);
   fs.writeFileSync(filePath, review.markdown, 'utf8');
   return filePath;
+}
+
+/**
+ * 单只标的近 5~10 日分时做 T 信号真实胜率自动复盘（严格零未来函数）
+ * 输入：真实 5 分钟历史 K 线，按交易日分组后逐日独立运行分时引擎，核验每个信号发出后 30 分钟与当日收盘的真实盈亏。
+ */
+export function scoreSingleStockIntradaySignals({ holding, bars5m = [], feeConfig = DEFAULT_FEE_CONFIG }) {
+  const byDate = new Map();
+  for (const b of bars5m) {
+    if (!b || !b.date || !Number.isFinite(b.close) || b.close <= 0) continue;
+    if (!byDate.has(b.date)) byDate.set(b.date, []);
+    byDate.get(b.date).push(b);
+  }
+  const dates = [...byDate.keys()].sort().slice(-10);
+  let daysEvaluated = 0;
+  let signalCount = 0;
+  let sellCount = 0;
+  let buyCount = 0;
+  let hit30m = 0;
+  let hitClose = 0;
+  let totalGrossEdgePct = 0;
+  let totalEstNetPnl = 0;
+  const recentSignals = [];
+
+  for (let dIdx = 0; dIdx < dates.length; dIdx++) {
+    const dt = dates[dIdx];
+    const dayRaw = byDate.get(dt);
+    if (!dayRaw || dayRaw.length < 18) continue;
+    daysEvaluated += 1;
+
+    const prevDay = dIdx > 0 ? byDate.get(dates[dIdx - 1]) : null;
+    const prevClose = prevDay?.length ? prevDay[prevDay.length - 1].close : dayRaw[0].open || dayRaw[0].close;
+
+    // 逐根累计真实 VWAP（绝不前视）
+    let cumPV = 0;
+    let cumVol = 0;
+    const dayBars = dayRaw.map((b) => {
+      const v = Math.max(1, b.volume || 100);
+      const tp = b.amount > 0 && b.volume > 0 ? b.amount / (b.volume * 100) : (b.high + b.low + b.close) / 3;
+      const effP = Number.isFinite(tp) && tp > 0 && Math.abs(tp - b.close) / b.close < 0.12 ? tp : b.close;
+      cumPV += effP * v;
+      cumVol += v;
+      return { ...b, vwap: Number((cumPV / cumVol).toFixed(4)) };
+    });
+
+    const pay = buildIntradayTPayload({
+      holding,
+      bars: dayBars,
+      prevClose,
+      feeConfig,
+    });
+
+    const closePrice = dayBars[dayBars.length - 1].close;
+    const shares = pay.suggestShares || 300;
+
+    for (const m of pay.markers || []) {
+      if (m.narrow) continue; // 仅统计实战级非窄幅信号
+      const idx = Math.max(0, Math.min(dayBars.length - 1, m.index));
+      const idx30 = Math.min(dayBars.length - 1, idx + 6); // 6 根 5 分钟线 = 30 分钟后
+      const price30 = dayBars[idx30].close;
+
+      const isSell = m.type === 'S';
+      const win30 = isSell ? price30 < m.price : price30 > m.price;
+      const winClose = isSell ? closePrice < m.price : closePrice > m.price;
+      const edgePct = isSell ? ((m.price - closePrice) / m.price) * 100 : ((closePrice - m.price) / m.price) * 100;
+
+      const trip = calculateRoundTripT({
+        sellPrice: isSell ? m.price : closePrice,
+        buyPrice: isSell ? closePrice : m.price,
+        shares,
+        baseShares: holding.shares || 300,
+        costPrice: holding.costPrice || m.price,
+        feeConfig,
+        useSlippage: false,
+      });
+
+      signalCount += 1;
+      if (isSell) sellCount += 1;
+      else buyCount += 1;
+      if (win30) hit30m += 1;
+      if (winClose) hitClose += 1;
+      totalGrossEdgePct += edgePct;
+      totalEstNetPnl += trip.netProfit;
+
+      recentSignals.push({
+        date: dt,
+        time: m.time,
+        type: m.type,
+        price: m.price,
+        price30: round2(price30),
+        closePrice: round2(closePrice),
+        win30,
+        winClose,
+        netPnl: trip.netProfit,
+      });
+    }
+  }
+
+  const winRate30mPct = signalCount > 0 ? round2((hit30m / signalCount) * 100) : null;
+  const winRateClosePct = signalCount > 0 ? round2((hitClose / signalCount) * 100) : null;
+  const avgGrossEdgePct = signalCount > 0 ? round2(totalGrossEdgePct / signalCount) : 0;
+  totalEstNetPnl = round2(totalEstNetPnl);
+
+  let verdict = '⚖️ 中性可做 · 精选信号';
+  let verdictTone = 'warn';
+  if (signalCount === 0) {
+    verdict = '⚪ 窄幅无高胜率信号 · 建议观望';
+    verdictTone = 'info';
+  } else if (winRate30mPct >= 60 && totalEstNetPnl > 0) {
+    verdict = '🌟 优质做T标的 · 胜率与净赚双优';
+    verdictTone = 'ok';
+  } else if ((winRate30mPct !== null && winRate30mPct < 45) || totalEstNetPnl < -15) {
+    verdict = '🚫 胜率偏低 / 扣费倒亏 · 建议停T';
+    verdictTone = 'danger';
+  }
+
+  return {
+    code: holding.code,
+    name: holding.name,
+    daysEvaluated,
+    signalCount,
+    sellCount,
+    buyCount,
+    hit30m,
+    winRate30mPct,
+    hitClose,
+    winRateClosePct,
+    avgGrossEdgePct,
+    totalEstNetPnl,
+    verdict,
+    verdictTone,
+    recentSignals: recentSignals.slice(-6).reverse(),
+  };
+}
+
+export async function evaluateIntradaySignalScorecard({ holdings = [], fetchKlinesFn, feeConfig = DEFAULT_FEE_CONFIG }) {
+  const settled = await Promise.allSettled(
+    holdings.map(async (h) => {
+      const kRes = await fetchKlinesFn(h.code, '5m', 480);
+      return scoreSingleStockIntradaySignals({ holding: h, bars5m: kRes?.bars || [], feeConfig });
+    })
+  );
+  const items = settled.filter((r) => r.status === 'fulfilled' && r.value).map((r) => r.value);
+  items.sort((a, b) => (b.totalEstNetPnl || -9999) - (a.totalEstNetPnl || -9999));
+
+  const totalSignals = items.reduce((s, x) => s + x.signalCount, 0);
+  const totalHit30m = items.reduce((s, x) => s + x.hit30m, 0);
+  const totalHitClose = items.reduce((s, x) => s + x.hitClose, 0);
+  const totalNetPnl = round2(items.reduce((s, x) => s + x.totalEstNetPnl, 0));
+
+  return {
+    generatedAt: new Date().toISOString(),
+    stockCount: items.length,
+    totalSignals,
+    overallWinRate30mPct: totalSignals > 0 ? round2((totalHit30m / totalSignals) * 100) : null,
+    overallWinRateClosePct: totalSignals > 0 ? round2((totalHitClose / totalSignals) * 100) : null,
+    totalNetPnl,
+    recommendedCodes: items.filter((x) => x.verdictTone === 'ok').map((x) => `${x.name}(${x.code})`),
+    stopTCodes: items.filter((x) => x.verdictTone === 'danger').map((x) => `${x.name}(${x.code})`),
+    items,
+  };
 }

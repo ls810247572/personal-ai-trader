@@ -66,7 +66,207 @@ async function loadPreMarketForDrawer(code) {
     preMarketCache.set(code, { data, ts: Date.now() });
     if (selectedCode === code) renderPreMarketDrawer(data);
   } catch {}
-} // 前端秒切缓存（预热 + 点过的股票 0ms 秒切）
+}
+
+function renderOrderBookDrawer(ob, prevClose) {
+  const box = document.getElementById('orderBookDrawerBody');
+  if (!box) return;
+  if (!ob || (!ob.bids?.length && !ob.asks?.length)) {
+    box.innerHTML = '<div class="muted" style="font-size:11.5px">暂未获取到实时五档盘口数据（休市或数据源回退中）</div>';
+    return;
+  }
+  const maxVol = Math.max(1, ...(ob.asks || []).map((x) => x.vol), ...(ob.bids || []).map((x) => x.vol));
+  const askRows = [...(ob.asks || [])]
+    .reverse()
+    .map((a) => {
+      const w = Math.min(100, Math.round((a.vol / maxVol) * 100));
+      const pCls = prevClose > 0 ? (a.price > prevClose ? 'up' : a.price < prevClose ? 'down' : '') : '';
+      return `<div class="ob-row"><div class="ob-bar ask" style="width:${w}%"></div><span class="muted">卖${a.level}</span><strong class="${pCls}">${a.price.toFixed(2)}</strong><span class="ob-vol">${a.vol}</span></div>`;
+    })
+    .join('');
+  const bidRows = (ob.bids || [])
+    .map((b) => {
+      const w = Math.min(100, Math.round((b.vol / maxVol) * 100));
+      const pCls = prevClose > 0 ? (b.price > prevClose ? 'up' : b.price < prevClose ? 'down' : '') : '';
+      return `<div class="ob-row"><div class="ob-bar bid" style="width:${w}%"></div><span class="muted">买${b.level}</span><strong class="${pCls}">${b.price.toFixed(2)}</strong><span class="ob-vol">${b.vol}</span></div>`;
+    })
+    .join('');
+  const totAct = (ob.outerVol || 0) + (ob.innerVol || 0);
+  const outerPct = totAct > 0 ? Math.round((ob.outerVol / totAct) * 100) : 50;
+  const toneCls = ob.pressureTone === 'ok' ? 'badge-ok' : ob.pressureTone === 'danger' ? 'badge-danger' : ob.pressureTone === 'warn' ? 'badge-warn' : 'badge-info';
+
+  box.innerHTML = `
+    <div class="ob-head-stats">
+      <span class="badge ${toneCls}" style="font-size:10.5px">${ob.pressureLabel}</span>
+      <span>委比 <strong class="${ob.weibiPct >= 0 ? 'up' : 'down'}">${ob.weibiPct >= 0 ? '+' : ''}${ob.weibiPct}%</strong></span>
+    </div>
+    <div class="ob-rows">
+      ${askRows}
+      <div class="ob-divider"></div>
+      ${bidRows}
+    </div>
+    <div class="ob-meter-wrap">
+      <div style="display:flex;justify-content:space-between">
+        <span class="up">外盘(主动买) ${ob.outerVol || 0}</span>
+        <span class="down">内盘(主动卖) ${ob.innerVol || 0}</span>
+      </div>
+      <div class="ob-meter">
+        <div class="ob-meter-outer" style="width:${outerPct}%"></div>
+        <div class="ob-meter-inner" style="width:${100 - outerPct}%"></div>
+      </div>
+      <div class="muted" style="margin-top:3px">主动净买入：<strong class="${ob.activeNetVol >= 0 ? 'up' : 'down'}">${ob.activeNetVol >= 0 ? '+' : ''}${ob.activeNetVol} 手 (${ob.activeRatioPct >= 0 ? '+' : ''}${ob.activeRatioPct}%)</strong></div>
+    </div>
+  `;
+}
+
+// 半边 T 实时追踪（支持本地持久 + 云端浏览器 localStorage 隔离）
+const halfTPeakProfitMap = new Map();
+
+function getTodayStrLocal() {
+  const d = new Date(Date.now() + 8 * 3600000);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+}
+
+function getEffectiveOpenLegs() {
+  const today = getTodayStrLocal();
+  if (IS_CLOUD_HOST) {
+    return readLsJson('pat_open_legs', []).filter((x) => x.date === today);
+  }
+  return (dashState?.intradayOpenLegs || []).filter((x) => x.date === today);
+}
+
+function calcQuickFeeNet(sellPrice, buyPrice, shares) {
+  const cfg = dashState?.feeConfig || { commissionRate: 0.00025, minCommission: 5, stampTaxRate: 0.0005, transferFeeRate: 0.00001 };
+  const sAmt = sellPrice * shares;
+  const bAmt = buyPrice * shares;
+  const sFee = Math.max(cfg.minCommission ?? 5, sAmt * (cfg.commissionRate ?? 0.00025)) + sAmt * (cfg.stampTaxRate ?? 0.0005) + sAmt * (cfg.transferFeeRate ?? 0.00001);
+  const bFee = Math.max(cfg.minCommission ?? 5, bAmt * (cfg.commissionRate ?? 0.00025)) + bAmt * (cfg.transferFeeRate ?? 0.00001);
+  const totalFee = Number((sFee + bFee).toFixed(2));
+  const gross = Number(((sellPrice - buyPrice) * shares).toFixed(2));
+  const net = Number((gross - totalFee).toFixed(2));
+  return { gross, totalFee, net, breakEvenDelta: shares > 0 ? Number((totalFee / shares).toFixed(3)) : 0 };
+}
+
+function renderHalfTTracker(intraday) {
+  const box = document.getElementById('halfTTrackerBody');
+  if (!box || !intraday) return;
+  const legs = getEffectiveOpenLegs();
+  const leg = legs.find((x) => x.code === intraday.code);
+  const curP = Number(intraday.currentPrice || 0);
+
+  if (!leg) {
+    box.innerHTML = `
+      <div class="muted" style="font-size:11px;margin-bottom:6px">刚在东方财富先卖了或先买了？点一下记入，实时算回补净赚与利润回撤提醒：</div>
+      <div class="ht-inputs">
+        <input id="htPriceInput" type="number" step="0.01" class="ht-input" value="${curP.toFixed(2)}" placeholder="成交价" title="刚成交的价格" />
+        <input id="htSharesInput" type="number" step="100" min="100" class="ht-input" value="${intraday.suggestShares || 300}" placeholder="股数" title="操作股数(100整数倍)" />
+      </div>
+      <div class="ht-btns">
+        <button type="button" class="ht-btn sell" onclick="recordHalfTLeg('SOLD_FIRST')">🔴 记已先卖 (反T)</button>
+        <button type="button" class="ht-btn buy" onclick="recordHalfTLeg('BOUGHT_FIRST')">🟢 记已先买 (正T)</button>
+      </div>
+    `;
+    return;
+  }
+
+  const isRev = leg.legSide === 'SOLD_FIRST';
+  const sim = calcQuickFeeNet(isRev ? leg.entryPrice : curP, isRev ? curP : leg.entryPrice, leg.shares);
+  const breakEvenPrice = isRev
+    ? Number((leg.entryPrice - sim.breakEvenDelta).toFixed(2))
+    : Number((leg.entryPrice + sim.breakEvenDelta).toFixed(2));
+
+  const prevPeak = halfTPeakProfitMap.get(leg.id) ?? sim.net;
+  const peakNet = Math.max(prevPeak, sim.net);
+  halfTPeakProfitMap.set(leg.id, peakNet);
+  const drawdownFromPeak = Number((peakNet - sim.net).toFixed(2));
+  const showProtectWarn = peakNet >= 15 && drawdownFromPeak >= Math.max(8, peakNet * 0.35);
+
+  box.innerHTML = `
+    <div class="ht-active-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+        <span class="badge ${isRev ? 'badge-danger' : 'badge-ok'}">${isRev ? '🔴 反T待接回' : '🟢 正T待高卖'}</span>
+        <span class="muted">${leg.entryTime} 成交 ${leg.shares} 股</span>
+      </div>
+      <div>已${isRev ? '卖出' : '买入'}价：<strong>${leg.entryPrice.toFixed(2)}</strong> ｜ 现价：<strong class="${colorCls(intraday.changePct)}">${curP.toFixed(2)}</strong></div>
+      <div>扣费保本价：<strong>${isRev ? '≤' : '≥'} ${breakEvenPrice.toFixed(2)}</strong>（往返费 ¥${sim.totalFee}）</div>
+      <div style="margin-top:4px;font-size:12.5px">此刻${isRev ? '接回' : '卖出'}净赚：<strong class="${colorCls(sim.net)}">${fmtSigned(sim.net, ' 元')}</strong>${peakNet > 0 ? ` <span class="muted">(盘中峰值 +${peakNet.toFixed(1)}元)</span>` : ''}</div>
+      ${showProtectWarn ? `<div class="ht-profit-warn">⚠️ <strong>利润回撤保护提醒</strong>：本笔浮盈已从峰值 +${peakNet.toFixed(1)} 元回吐至 ${fmtSigned(sim.net, '元')}，建议尽快完成${isRev ? '接回' : '卖出'}锁定利润！</div>` : ''}
+      <div style="display:flex;gap:6px;margin-top:7px">
+        <button type="button" class="ht-btn ${isRev ? 'buy' : 'sell'}" style="flex:1" onclick="closeHalfTLeg('${leg.id}', ${curP})">✅ 按现价 ${curP.toFixed(2)} 闭环入账</button>
+        <button type="button" class="ht-btn ghost" onclick="cancelHalfTLeg('${leg.id}')">撤销</button>
+      </div>
+    </div>
+  `;
+}
+
+window.recordHalfTLeg = async (legSide) => {
+  if (!lastIntraday) return;
+  const price = Number(document.getElementById('htPriceInput')?.value || lastIntraday.currentPrice);
+  const shares = Math.max(100, Math.round(Number(document.getElementById('htSharesInput')?.value || lastIntraday.suggestShares || 300) / 100) * 100);
+  if (!Number.isFinite(price) || price <= 0) return;
+  const legObj = {
+    id: `leg_${Date.now()}_${lastIntraday.code}`,
+    date: getTodayStrLocal(),
+    code: lastIntraday.code,
+    name: lastIntraday.name,
+    legSide,
+    entryPrice: Number(price.toFixed(2)),
+    shares,
+    entryTime: new Date().toTimeString().slice(0, 5),
+  };
+  if (IS_CLOUD_HOST) {
+    const rest = getEffectiveOpenLegs().filter((x) => x.code !== lastIntraday.code);
+    rest.unshift(legObj);
+    localStorage.setItem('pat_open_legs', JSON.stringify(rest));
+  }
+  try {
+    const res = await api('/api/intraday/leg', { method: 'POST', body: JSON.stringify(legObj) });
+    if (dashState && res.intradayOpenLegs) dashState.intradayOpenLegs = res.intradayOpenLegs;
+  } catch {}
+  renderHalfTTracker(lastIntraday);
+  showSignalToast({
+    title: `${legSide === 'SOLD_FIRST' ? '🔴 已开启反T接回追踪' : '🟢 已开启正T高卖追踪'} · ${lastIntraday.name}`,
+    body: `记录 ${price.toFixed(2)} 元 × ${shares} 股，将每 3 秒实时计算扣费净赚与保利润提醒。`,
+    tone: legSide === 'SOLD_FIRST' ? 'sell' : 'buy',
+  });
+};
+
+window.closeHalfTLeg = async (id, closePrice) => {
+  if (!lastIntraday) return;
+  const legs = getEffectiveOpenLegs();
+  const leg = legs.find((x) => x.id === id);
+  if (IS_CLOUD_HOST) {
+    localStorage.setItem('pat_open_legs', JSON.stringify(legs.filter((x) => x.id !== id)));
+  }
+  let netTxt = '';
+  try {
+    const res = await api('/api/intraday/leg/close', { method: 'POST', body: JSON.stringify({ id, code: lastIntraday.code, closePrice }) });
+    if (dashState && res.intradayOpenLegs) dashState.intradayOpenLegs = res.intradayOpenLegs;
+    if (res.trip) netTxt = `扣费后净收益 ${fmtSigned(res.trip.netProfit, ' 元')}，已记入计划内成交台账！`;
+  } catch {
+    if (leg) {
+      const isRev = leg.legSide === 'SOLD_FIRST';
+      const sim = calcQuickFeeNet(isRev ? leg.entryPrice : closePrice, isRev ? closePrice : leg.entryPrice, leg.shares);
+      netTxt = `扣费后净收益 ${fmtSigned(sim.net, ' 元')}`;
+    }
+  }
+  halfTPeakProfitMap.delete(id);
+  renderHalfTTracker(lastIntraday);
+  showSignalToast({ title: `✅ 做 T 闭环完成 · ${lastIntraday.name}`, body: netTxt || '已完成本笔做 T 闭环记录。', tone: 'buy' });
+};
+
+window.cancelHalfTLeg = async (id) => {
+  if (IS_CLOUD_HOST) {
+    const rest = getEffectiveOpenLegs().filter((x) => x.id !== id);
+    localStorage.setItem('pat_open_legs', JSON.stringify(rest));
+  }
+  try {
+    const res = await api(`/api/intraday/leg/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (dashState && res.intradayOpenLegs) dashState.intradayOpenLegs = res.intradayOpenLegs;
+  } catch {}
+  halfTPeakProfitMap.delete(id);
+  if (lastIntraday) renderHalfTTracker(lastIntraday);
+}; // 前端秒切缓存（预热 + 点过的股票 0ms 秒切）
 
 // ==================== 盘中声音提醒与防重复告警引擎（Web Audio 零依赖） ====================
 let soundEnabled = localStorage.getItem('pat_sound_enabled') !== '0';
@@ -599,15 +799,45 @@ function renderIntradayChart(data) {
     }
   }
 
+  // 叠加「上证指数分时涨跌幅对照虚线」（同 % 纵轴对齐，一眼识别个股强于还是弱于大盘）
+  const idxBars = data.indexContext?.bars || [];
+  let idxLineSvg = '';
+  if (idxBars.length > 1 && prevClose > 0) {
+    const idxPts = [];
+    for (let i = 0; i < bars.length; i++) {
+      const t = bars[i].time;
+      let matchPct = null;
+      for (let j = idxBars.length - 1; j >= 0; j--) {
+        if (idxBars[j].time <= t) {
+          matchPct = idxBars[j].pct;
+          break;
+        }
+      }
+      if (matchPct !== null) {
+        const mappedP = prevClose * (1 + matchPct / 100);
+        const yClamped = Math.max(padT + 2, Math.min(mainBot - 2, yOf(mappedP)));
+        idxPts.push(`${xOf(i).toFixed(1)},${yClamped.toFixed(1)}`);
+      }
+    }
+    if (idxPts.length > 1) {
+      idxLineSvg = `<polyline fill="none" stroke="#a855f7" stroke-width="1.3" stroke-dasharray="4,3" opacity="0.88" points="${idxPts.join(' ')}" />`;
+    }
+  }
+
   // 顶部图内实时状态提示条
   const mkCount = (data.markers || []).length;
+  const idxCtx = data.indexContext;
+  const idxLegendTxt = idxCtx
+    ? `┅ 上证 ${idxCtx.currentPct >= 0 ? '+' : ''}${idxCtx.currentPct}%（相对 ${idxCtx.relativeAlphaPct >= 0 ? '+' : ''}${idxCtx.relativeAlphaPct}%）`
+    : '';
   const topLegend = `
     <text x="${padL + 4}" y="15" fill="#38bdf8" font-size="10.5" font-weight="700">━ 现价 ${data.currentPrice.toFixed(2)}</text>
-    <text x="${padL + 96}" y="15" fill="#facc15" font-size="10.5" font-weight="700">━ 均价 ${data.currentVwap.toFixed(3)}</text>
-    <text x="${padL + 206}" y="15" fill="${data.canCoverFee ? '#fca5a5' : '#fbbf24'}" font-size="10.5">
+    <text x="${padL + 92}" y="15" fill="#facc15" font-size="10.5" font-weight="700">━ 均价 ${data.currentVwap.toFixed(3)}</text>
+    ${idxLegendTxt ? `<text x="${padL + 196}" y="15" fill="#c084fc" font-size="10.5" font-weight="600">${idxLegendTxt}</text>` : ''}
+    <text x="${padL + (idxLegendTxt ? 388 : 206)}" y="15" fill="${data.canCoverFee ? '#fca5a5' : '#fbbf24'}" font-size="10.5">
       ${data.canCoverFee
-        ? `卖T共振 ${data.intradaySellScore || 0}分 · 买T共振 ${data.intradayBuyScore || 0}分 · 今日信号 ${mkCount} 个`
-        : `⚠️ 振幅 ${data.amplitudePct}% 偏窄(扣费门槛 ${data.minProfitableAmpPct || 1.5}%) · 虚框仅作高低参考 (${mkCount}个)`}
+        ? `卖T ${data.intradaySellScore || 0}分 · 买T ${data.intradayBuyScore || 0}分 · 信号 ${mkCount}`
+        : `⚠️ 振幅 ${data.amplitudePct}% 偏窄 · 参考点 ${mkCount}`}
     </text>
   `;
 
@@ -623,6 +853,7 @@ function renderIntradayChart(data) {
       ${grid}
       ${tZones}
       <path d="${areaPath}" fill="url(#intraGrad)" />
+      ${idxLineSvg}
       <polyline fill="none" stroke="#38bdf8" stroke-width="1.7" points="${pricePts.join(' ')}" />
       <polyline fill="none" stroke="#facc15" stroke-width="1.5" points="${vwapPts.join(' ')}" />
       ${mkSvg}
@@ -995,15 +1226,23 @@ function renderDrawer(intraday, kline) {
     ? `<div class="pre-alert-box"><strong>${intraday.preAlert.title}</strong><br/>${intraday.preAlert.message}</div>`
     : '';
 
+  const sellTh = intraday.sellThreshold || 62;
+  const buyTh = intraday.buyThreshold || 62;
+  const pmCoup = intraday.preMarketCoupling;
+  const pmCoupHtml = pmCoup?.active
+    ? `<div class="muted" style="font-size:11px;margin-bottom:5px;color:#93c5fd">🔗 ${pmCoup.note}</div>`
+    : '';
+
   document.getElementById('intradayPanelBody').innerHTML = `
     ${modeBadgeHtml}
+    ${pmCoupHtml}
     ${preAlertHtml}
     <div class="score-row">
-      <div class="score-top"><span>分时卖T共振分（≥62出信号）</span><strong class="${iSellScore >= 62 ? 'up' : ''}">${iSellScore}/100</strong></div>
+      <div class="score-top"><span>分时卖T共振分（≥${sellTh}出信号）</span><strong class="${iSellScore >= sellTh ? 'up' : ''}">${iSellScore}/100</strong></div>
       <div class="bar-bg"><div class="bar-sell" style="width:${iSellScore}%"></div></div>
     </div>
     <div class="score-row">
-      <div class="score-top"><span>分时买T共振分（≥62出信号）</span><strong class="${iBuyScore >= 62 ? 'down' : ''}">${iBuyScore}/100</strong></div>
+      <div class="score-top"><span>分时买T共振分（≥${buyTh}出信号）</span><strong class="${iBuyScore >= buyTh ? 'down' : ''}">${iBuyScore}/100</strong></div>
       <div class="bar-bg"><div class="bar-buy" style="width:${iBuyScore}%"></div></div>
     </div>
     <div class="kv-grid">
@@ -1040,11 +1279,15 @@ function renderDrawer(intraday, kline) {
     <div class="invalid-box">⚠️ 失效条件：${p.invalidation}</div>
   `;
 
-  // 3) 分时 5 因子（默认展开） + K 线因子（折叠可看）
+  // 渲染实时五档盘口 & 内外盘资金 + 半边 T 追踪卡片
+  renderOrderBookDrawer(intraday.orderBook, intraday.prevClose);
+  renderHalfTTracker(intraday);
+
+  // 3) 分时多因子（默认展开） + K 线因子（折叠可看）
   document.getElementById('factorPanelBody').innerHTML = `
-    <div style="font-weight:700;color:#fca5a5;margin-bottom:4px">分时卖T 5因子（${iSellScore} 分）</div>
+    <div style="font-weight:700;color:#fca5a5;margin-bottom:4px">分时卖T 多因子（${iSellScore} 分 · 门槛 ≥${sellTh}）</div>
     ${(intraday.intradaySellFactors || []).map((f) => `<div class="fac-row"><span>${f.name}</span><strong>${f.score}/${f.max}</strong></div><div class="fac-sub">${f.detail}</div>`).join('')}
-    <div style="font-weight:700;color:#86efac;margin:8px 0 4px">分时买T 5因子（${iBuyScore} 分）</div>
+    <div style="font-weight:700;color:#86efac;margin:8px 0 4px">分时买T 多因子（${iBuyScore} 分 · 门槛 ≥${buyTh}）</div>
     ${(intraday.intradayBuyFactors || []).map((f) => `<div class="fac-row"><span>${f.name}</span><strong>${f.score}/${f.max}</strong></div><div class="fac-sub">${f.detail}</div>`).join('')}
     <details class="fac-details">
       <summary>展开查看 K 线因子打分（卖 ${p.sellScore} / 买 ${p.buyScore}）</summary>
