@@ -10,7 +10,8 @@ import { DEFAULT_ROUTER_CONFIG } from './core/router.js';
 import { INITIAL_ACCOUNT, INITIAL_HOLDINGS } from './core/simulator.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const DATA_DIR = process.env.VERCEL ? '/tmp/personal-ai-trader-data' : path.resolve(__dirname, '../data');
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME);
+export const DATA_DIR = IS_SERVERLESS ? '/tmp/personal-ai-trader-data' : path.resolve(__dirname, '../data');
 export const STORE_FILE = path.join(DATA_DIR, 'store.json');
 
 function createDefault10DayCard() {
