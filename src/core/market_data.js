@@ -813,13 +813,14 @@ export async function fetchIndexIntradayTrends(sym = 'sh000001') {
   const memHit = getMemCache(cacheKey);
   if (memHit) return memHit;
 
-  const closedDisk = getReusableClosedCache(cacheKey);
+  const closedDisk = readFreshClosedDiskCache(cacheKey);
   if (closedDisk && closedDisk.bars?.length > 0) {
-    setMemCache(cacheKey, closedDisk);
+    setMemCache(cacheKey, closedDisk, 300000);
     return closedDisk;
   }
 
   return withInFlight(cacheKey, async () => {
+    // 1) 腾讯当日 1 分钟分时主源
     try {
       const url = `https://ifzq.gtimg.cn/appstock/app/minute/query?code=${encodeURIComponent(sym)}`;
       const resp = await fetchWithTimeout(url, { Referer: 'https://gu.qq.com/' }, 2200);
@@ -849,6 +850,43 @@ export async function fetchIndexIntradayTrends(sym = 'sh000001') {
         setMemCache(cacheKey, payload);
         writeCache(cacheKey, payload);
         return payload;
+      }
+    } catch {}
+
+    // 2) 腾讯 m1 1 分钟 K 线直出备用（稳定高速）
+    try {
+      const m1Url = `https://ifzq.gtimg.cn/appstock/app/kline/mkline?param=${encodeURIComponent(sym)},m1,,245`;
+      const resp = await fetchWithTimeout(m1Url, { Referer: 'https://gu.qq.com/' }, 2200);
+      const json = await resp.json();
+      const allM1 = parseTencentMinuteKlines(json, sym, 'm1');
+      if (allM1.length > 0) {
+        const latestDate = allM1[allM1.length - 1].date;
+        const dayBars = allM1.filter((b) => b.date === latestDate && b.time >= '09:30' && b.time <= '15:00');
+        const prevBars = allM1.filter((b) => b.date < latestDate);
+        const prevClose = prevBars.length ? prevBars[prevBars.length - 1].close : dayBars[0]?.open || 0;
+        if (dayBars.length > 0 && prevClose > 0) {
+          const bars = dayBars.map((b) => ({
+            time: b.time,
+            close: round2(b.close),
+            pct: round2(((b.close - prevClose) / prevClose) * 100),
+          }));
+          const latest = bars[bars.length - 1];
+          const bar5mAgo = bars[Math.max(0, bars.length - 6)];
+          const payload = {
+            sym,
+            name: sym === 'sh000001' ? '上证指数' : sym,
+            prevClose: round2(prevClose),
+            currentPrice: latest.close,
+            currentPct: latest.pct,
+            change5mPct: round2(latest.pct - (bar5mAgo?.pct ?? latest.pct)),
+            bars,
+            source: 'tencent(1m)',
+            fetchedAt: new Date().toISOString(),
+          };
+          setMemCache(cacheKey, payload);
+          writeCache(cacheKey, payload);
+          return payload;
+        }
       }
     } catch {}
 
