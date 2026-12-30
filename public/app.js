@@ -1036,6 +1036,68 @@ function renderIntradaySuggestions() {
     .join('');
 }
 
+let mainSoundEnabled = localStorage.getItem('pat_sound_enabled') !== '0';
+const mainAlertedSignalKeys = new Set();
+let mainSignalsSeeded = false;
+
+function speakMainChineseAlert(text, force = false) {
+  if (!force && !mainSoundEnabled) return;
+  if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') return;
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = 'zh-CN';
+    utter.rate = 1.05;
+    utter.pitch = 1.0;
+    utter.volume = 1.0;
+    const voices = window.speechSynthesis.getVoices() || [];
+    const zhVoice =
+      voices.find((v) => /zh[-_]CN/i.test(v.lang) && /Xiaoxiao|Yunjian|Huihui|Yaoyao|Microsoft/i.test(v.name)) ||
+      voices.find((v) => /^zh/i.test(v.lang));
+    if (zhVoice) utter.voice = zhVoice;
+    window.speechSynthesis.speak(utter);
+  } catch {}
+}
+
+function updateMainSoundUi() {
+  const btn = document.getElementById('btnSoundToggleMain');
+  if (!btn) return;
+  btn.textContent = mainSoundEnabled ? '🔊 语音开' : '🔕 静音';
+}
+
+function checkMainIntradayVoiceAlerts(items = []) {
+  if (!Array.isArray(items) || !items.length) return;
+  if (!mainSignalsSeeded) {
+    for (const it of items) {
+      for (const m of it.markers || []) {
+        mainAlertedSignalKeys.add(`${it.code}_${it.date}_${m.time}_${m.type}`);
+      }
+    }
+    mainSignalsSeeded = true;
+    return;
+  }
+  const isTrading = appState?.simulation?.marketSession?.isTrading === true;
+  if (!isTrading) return;
+  for (const it of items) {
+    for (const m of it.markers || []) {
+      const key = `${it.code}_${it.date}_${m.time}_${m.type}`;
+      if (mainAlertedSignalKeys.has(key)) continue;
+      mainAlertedSignalKeys.add(key);
+      if (m.narrow) continue;
+      const voiceText =
+        m.type === 'S'
+          ? `${it.name}，卖出提示，现价 ${Number(m.price).toFixed(2)} 元`
+          : `${it.name}，买入提示，现价 ${Number(m.price).toFixed(2)} 元`;
+      speakMainChineseAlert(voiceText);
+      showToast(
+        `${m.type === 'S' ? '🔴 分时卖T信号' : '🟢 分时买T信号'} · ${it.name}`,
+        `${m.time} 触发 ${Number(m.price).toFixed(2)} 元（${m.score}分）`,
+        m.type === 'S'
+      );
+    }
+  }
+}
+
 async function loadIntradaySuggestions(showNotice = false) {
   const btn = document.getElementById('btnRefreshIntradaySuggest');
   if (btn) {
@@ -1045,6 +1107,7 @@ async function loadIntradaySuggestions(showNotice = false) {
   try {
     const res = await api(`/api/intraday/scan${getCloudCodesQuery(appState, false)}`);
     intradaySuggestItems = res.items || [];
+    checkMainIntradayVoiceAlerts(intradaySuggestItems);
     if (res.radar) renderHomeRadar(res.radar);
     renderIntradaySuggestions();
     if (showNotice) {
@@ -1668,6 +1731,28 @@ async function init() {
   document.getElementById('btnTestL3')?.addEventListener('click', () => testLlmLayer('layer3'));
   document.getElementById('btnRefreshPremarket')?.addEventListener('click', () => loadPreMarketReport(true));
   document.getElementById('btnRefreshScorecard')?.addEventListener('click', () => loadSignalScorecard(true));
+
+  updateMainSoundUi();
+  document.getElementById('btnSoundToggleMain')?.addEventListener('click', () => {
+    mainSoundEnabled = !mainSoundEnabled;
+    localStorage.setItem('pat_sound_enabled', mainSoundEnabled ? '1' : '0');
+    updateMainSoundUi();
+    if (mainSoundEnabled) {
+      speakMainChineseAlert('语音播报已开启', true);
+      showToast('🔊 中文语音播报已开启', '盘中触发买卖点将自动播报「股票名称 + 买入/卖出提示」。');
+    } else {
+      try { window.speechSynthesis?.cancel(); } catch {}
+      showToast('🔕 语音播报已静音', '随时可点击重新开启。');
+    }
+  });
+  document.getElementById('btnSoundTestMain')?.addEventListener('click', () => {
+    const first = appState?.holdings?.[0] || appState?.watchlist?.[0];
+    const name = first?.name || '平安银行';
+    const price = first?.currentPrice ? `，现价 ${Number(first.currentPrice).toFixed(2)} 元` : '';
+    const sample = `${name}，卖出提示${price}`;
+    speakMainChineseAlert(sample, true);
+    showToast(`🔊 正在试听：「${sample}」`, '盘中实盘触发买卖点将按此格式自动语音播报。');
+  });
   if (window.location.hash === '#premarket') {
     activateTab('premarket');
   } else if (window.location.hash === '#review') {
