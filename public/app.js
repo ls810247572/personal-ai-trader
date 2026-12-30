@@ -1067,12 +1067,26 @@ function renderIntradaySuggestions() {
     .join('');
 }
 
-let mainSoundEnabled = localStorage.getItem('pat_sound_enabled') !== '0';
+function readMainSuggestSoundPref() {
+  const v = localStorage.getItem('pat_sound_suggest_enabled');
+  if (v !== null) return v !== '0';
+  return localStorage.getItem('pat_sound_enabled') !== '0';
+}
+
+function readMainTradeSoundPref() {
+  return localStorage.getItem('pat_sound_trade_enabled') !== '0';
+}
+
+let mainSuggestSoundEnabled = readMainSuggestSoundPref();
+let mainTradeSoundEnabled = readMainTradeSoundPref();
 const mainAlertedSignalKeys = new Set();
+const mainHalfTPeakMap = new Map();
+const mainHalfTCooldowns = new Map();
 let mainSignalsSeeded = false;
 
-function speakMainChineseAlert(text, force = false) {
-  if (!force && !mainSoundEnabled) return;
+function speakMainChineseAlert(text, force = false, channel = 'suggest') {
+  const enabled = channel === 'trade' ? mainTradeSoundEnabled : mainSuggestSoundEnabled;
+  if (!force && !enabled) return;
   if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') return;
   try {
     window.speechSynthesis.cancel();
@@ -1091,13 +1105,90 @@ function speakMainChineseAlert(text, force = false) {
 }
 
 function updateMainSoundUi() {
-  const btn = document.getElementById('btnSoundToggleMain');
-  if (!btn) return;
-  btn.textContent = mainSoundEnabled ? '🔊 语音开' : '🔕 静音';
+  const sugBtn = document.getElementById('btnSuggestSoundMain');
+  if (sugBtn) {
+    sugBtn.textContent = mainSuggestSoundEnabled ? '🔊 建议语音:开' : '🔕 建议语音:关';
+    sugBtn.style.borderColor = mainSuggestSoundEnabled ? 'rgba(34,197,94,0.45)' : '';
+    sugBtn.style.color = mainSuggestSoundEnabled ? '#86efac' : '#94a3b8';
+  }
+  const trdBtn = document.getElementById('btnTradeSoundMain');
+  if (trdBtn) {
+    trdBtn.textContent = mainTradeSoundEnabled ? '🎯 实操语音:开' : '🔕 实操语音:关';
+    trdBtn.style.borderColor = mainTradeSoundEnabled ? 'rgba(245,158,11,0.55)' : '';
+    trdBtn.style.color = mainTradeSoundEnabled ? '#fde68a' : '#94a3b8';
+  }
+}
+
+function getMainEffectiveOpenLegs() {
+  const d = new Date(Date.now() + 8 * 3600000);
+  const today = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+  if (window.PatSync?.IS_CLOUD) {
+    try {
+      const arr = JSON.parse(localStorage.getItem('pat_open_legs') || '[]');
+      return Array.isArray(arr) ? arr.filter((x) => x.date === today) : [];
+    } catch {
+      return [];
+    }
+  }
+  return (appState?.intradayOpenLegs || []).filter((x) => x.date === today);
+}
+
+function checkMainHalfTAlerts(items = []) {
+  const isTrading = appState?.simulation?.marketSession?.isTrading === true;
+  if (!isTrading || !Array.isArray(items) || !items.length) return;
+  const legs = getMainEffectiveOpenLegs();
+  if (!legs.length) return;
+  const cfg = appState?.feeConfig || { commissionRate: 0.00025, minCommission: 5, stampTaxRate: 0.0005, transferFeeRate: 0.00001 };
+  const now = Date.now();
+  const COOL_MS = 5 * 60 * 1000;
+
+  for (const leg of legs) {
+    const it = items.find((x) => x.code === leg.code);
+    if (!it || !(Number(it.currentPrice) > 0)) continue;
+    const curP = Number(it.currentPrice);
+    const isRev = leg.legSide === 'SOLD_FIRST';
+    const sellP = isRev ? leg.entryPrice : curP;
+    const buyP = isRev ? curP : leg.entryPrice;
+    const sAmt = sellP * leg.shares;
+    const bAmt = buyP * leg.shares;
+    const sFee = Math.max(cfg.minCommission ?? 5, sAmt * (cfg.commissionRate ?? 0.00025)) + sAmt * (cfg.stampTaxRate ?? 0.0005) + sAmt * (cfg.transferFeeRate ?? 0.00001);
+    const bFee = Math.max(cfg.minCommission ?? 5, bAmt * (cfg.commissionRate ?? 0.00025)) + bAmt * (cfg.transferFeeRate ?? 0.00001);
+    const net = Number(((sellP - buyP) * leg.shares - (sFee + bFee)).toFixed(2));
+
+    const peakNet = Math.max(mainHalfTPeakMap.get(leg.id) ?? net, net);
+    mainHalfTPeakMap.set(leg.id, peakNet);
+    const drawdown = Number((peakNet - net).toFixed(2));
+    const showProtectWarn = peakNet >= 15 && drawdown >= Math.max(8, peakNet * 0.35);
+    const gainPct = leg.entryPrice > 0 ? (isRev ? (leg.entryPrice - curP) / leg.entryPrice : (curP - leg.entryPrice) / leg.entryPrice) * 100 : 0;
+    const hitTarget = !isRev
+      ? net >= 10 && ((it.tSellLow > 0 && curP >= it.tSellLow) || (it.intradaySellScore || 0) >= 62 || (net >= 15 && gainPct >= 1.2))
+      : net >= 10 && ((it.tBuyHigh > 0 && curP <= it.tBuyHigh) || (it.intradayBuyScore || 0) >= 62 || (net >= 15 && gainPct >= 1.2));
+
+    const name = it.name || leg.name || leg.code;
+    const actionVerb = isRev ? '接回' : '卖出';
+    const modeLabel = isRev ? '反T' : '正T';
+    if (showProtectWarn) {
+      const k = `${leg.id}_drawdown`;
+      if (now - (mainHalfTCooldowns.get(k) || 0) > COOL_MS) {
+        mainHalfTCooldowns.set(k, now);
+        const netWord = net >= 0 ? `当前净赚 ${Math.round(net)} 元` : `当前浮亏 ${Math.abs(Math.round(net))} 元`;
+        speakMainChineseAlert(`${name}，实操利润回撤提醒，${netWord}，建议尽快${actionVerb}锁利`, false, 'trade');
+        showToast(`🎯 实操利润回撤锁利 · ${name}`, `浮盈从 +${peakNet.toFixed(1)} 元回吐至 ${fmtSigned(net, '元')}，建议尽快${actionVerb}。`, true);
+      }
+    } else if (hitTarget) {
+      const k = `${leg.id}_target`;
+      if (now - (mainHalfTCooldowns.get(k) || 0) > COOL_MS) {
+        mainHalfTCooldowns.set(k, now);
+        speakMainChineseAlert(`${name}，${modeLabel}可${actionVerb}，现价 ${curP.toFixed(2)} 元，当前净赚 ${Math.round(net)} 元`, false, 'trade');
+        showToast(`🎯 实操${modeLabel}可${actionVerb} · ${name}`, `现价 ${curP.toFixed(2)} 元，此刻${actionVerb}预计净赚 ${fmtSigned(net, ' 元')}`, !isRev);
+      }
+    }
+  }
 }
 
 function checkMainIntradayVoiceAlerts(items = []) {
   if (!Array.isArray(items) || !items.length) return;
+  checkMainHalfTAlerts(items);
   if (!mainSignalsSeeded) {
     for (const it of items) {
       for (const m of it.markers || []) {
@@ -1119,7 +1210,7 @@ function checkMainIntradayVoiceAlerts(items = []) {
         m.type === 'S'
           ? `${it.name}，卖出提示，现价 ${Number(m.price).toFixed(2)} 元`
           : `${it.name}，买入提示，现价 ${Number(m.price).toFixed(2)} 元`;
-      speakMainChineseAlert(voiceText);
+      speakMainChineseAlert(voiceText, false, 'suggest');
       showToast(
         `${m.type === 'S' ? '🔴 分时卖T信号' : '🟢 分时买T信号'} · ${it.name}`,
         `${m.time} 触发 ${Number(m.price).toFixed(2)} 元（${m.score}分）`,
@@ -1802,25 +1893,38 @@ async function init() {
   syncTCalcDirectionUi();
 
   updateMainSoundUi();
-  document.getElementById('btnSoundToggleMain')?.addEventListener('click', () => {
-    mainSoundEnabled = !mainSoundEnabled;
-    localStorage.setItem('pat_sound_enabled', mainSoundEnabled ? '1' : '0');
+  document.getElementById('btnSuggestSoundMain')?.addEventListener('click', () => {
+    mainSuggestSoundEnabled = !mainSuggestSoundEnabled;
+    localStorage.setItem('pat_sound_suggest_enabled', mainSuggestSoundEnabled ? '1' : '0');
+    localStorage.setItem('pat_sound_enabled', mainSuggestSoundEnabled ? '1' : '0');
     updateMainSoundUi();
-    if (mainSoundEnabled) {
-      speakMainChineseAlert('语音播报已开启', true);
-      showToast('🔊 中文语音播报已开启', '盘中触发买卖点将自动播报「股票名称 + 买入/卖出提示」。');
+    if (mainSuggestSoundEnabled) {
+      speakMainChineseAlert('建议操作语音播报已开启', true, 'suggest');
+      showToast('🔊 建议操作语音已开启', '盘中公共分时买卖点触发时将自动播报。');
     } else {
       try { window.speechSynthesis?.cancel(); } catch {}
-      showToast('🔕 语音播报已静音', '随时可点击重新开启。');
+      showToast('🔕 建议操作语音已关闭', '不影响你的实操半边T语音播报。');
+    }
+  });
+  document.getElementById('btnTradeSoundMain')?.addEventListener('click', () => {
+    mainTradeSoundEnabled = !mainTradeSoundEnabled;
+    localStorage.setItem('pat_sound_trade_enabled', mainTradeSoundEnabled ? '1' : '0');
+    updateMainSoundUi();
+    if (mainTradeSoundEnabled) {
+      speakMainChineseAlert('实际操作语音播报已开启', true, 'trade');
+      showToast('🎯 实际操作语音已开启', '半边 T 记录到达卖出/接回位或利润回撤时将自动语音提醒。');
+    } else {
+      try { window.speechSynthesis?.cancel(); } catch {}
+      showToast('🔕 实际操作语音已关闭', '半边 T 仅保留文字提示，不再出声。');
     }
   });
   document.getElementById('btnSoundTestMain')?.addEventListener('click', () => {
     const first = appState?.holdings?.[0] || appState?.watchlist?.[0];
     const name = first?.name || '平安银行';
     const price = first?.currentPrice ? `，现价 ${Number(first.currentPrice).toFixed(2)} 元` : '';
-    const sample = `${name}，卖出提示${price}`;
+    const sample = `${name}，正T可卖出${price}，当前净赚 35 元`;
     speakMainChineseAlert(sample, true);
-    showToast(`🔊 正在试听：「${sample}」`, '盘中实盘触发买卖点将按此格式自动语音播报。');
+    showToast(`🔊 正在试听：「${sample}」`, '顶部两个语音按钮可分别独立开关「建议操作」与「实际操作」播报。');
   });
   if (window.location.hash === '#premarket') {
     activateTab('premarket');
@@ -1831,7 +1935,13 @@ async function init() {
   }
 
   window.addEventListener('storage', async (e) => {
-    if (!['pat_removed_holdings', 'pat_removed_watchlist', 'pat_local_watchlist'].includes(e.key)) return;
+    if (e.key === 'pat_sound_suggest_enabled' || e.key === 'pat_sound_trade_enabled') {
+      mainSuggestSoundEnabled = readMainSuggestSoundPref();
+      mainTradeSoundEnabled = readMainTradeSoundPref();
+      updateMainSoundUi();
+      return;
+    }
+    if (!['pat_removed_holdings', 'pat_removed_watchlist', 'pat_local_watchlist', 'pat_open_legs'].includes(e.key)) return;
     preMarketReportCache = null;
     scorecardCache = null;
     const fresh = await api('/api/state').catch(() => null);

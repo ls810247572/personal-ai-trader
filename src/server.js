@@ -910,63 +910,7 @@ export function createRequestHandler({ storePath = STORE_FILE } = {}) {
         return null;
       }
 
-      function buildIntradayAiConsultPrompt({ intraday, kline5m, premarket, openLeg, feeConfig }) {
-        const q = intraday?.quote || {};
-        const sig = intraday?.signal || {};
-        const ob = intraday?.orderBook || null;
-        const idx = intraday?.indexContext || null;
-        const points = intraday?.points || [];
-        const recentPts = points.slice(-15).map((p) => `${p.time}:${p.price}(均${p.avgPrice})`).join(' | ');
-        const bars5m = (kline5m?.bars || []).slice(-10).map(
-          (b) => `${b.time || b.date} O${b.open} H${b.high} L${b.low} C${b.close} V${b.volume}`
-        );
-
-        const obText = ob
-          ? `买一~买五: ${(ob.bids || []).map((b) => `${b.price}×${b.vol}手`).join(', ')}；卖一~卖五: ${(ob.asks || []).map((a) => `${a.price}×${a.vol}手`).join(', ')}；委比: ${ob.weibiPct ?? '--'}%；外盘(主动买): ${ob.outerVol ?? '--'}手 / 内盘(主动卖): ${ob.innerVol ?? '--'}手（外盘占比 ${ob.activeRatioPct ?? '--'}%）`
-          : '暂无五档盘口快照';
-
-        const idxText = idx
-          ? `上证指数最新涨幅 ${idx.changePct >= 0 ? '+' : ''}${idx.changePct}%，近5分钟斜率 ${idx.slope5mPct >= 0 ? '+' : ''}${idx.slope5mPct}%，大盘跳水风控: ${idx.isDiving ? '已触发（禁止盲目抄底）' : '正常'}`
-          : '暂无上证指数联动数据';
-
-        const pmPlan = premarket?.plan || null;
-        const pmText = pmPlan
-          ? `盘前定调：${pmPlan.tModeLabel || '--'}；建议卖区 ${pmPlan.sellZone?.[0] ?? '--'}~${pmPlan.sellZone?.[1] ?? '--'}，建议买区 ${pmPlan.buyZone?.[0] ?? '--'}~${pmPlan.buyZone?.[1] ?? '--'}；风险提示：${(pmPlan.riskFlags || []).join('；') || '无特殊风险'}`
-          : '盘前推演未缓存（以实时分时与5分钟K线为准）';
-
-        const legText = openLeg
-          ? `当前已开半边T：${openLeg.legSide === 'SOLD_FIRST' ? '已先卖(反T等接回)' : '已先买(正T等高抛)'}，成本 ${openLeg.entryPrice} 元，${openLeg.shares} 股`
-          : '当前无未平仓半边T记录';
-
-        const systemPrompt = [
-          '你是一位拥有 15 年 A 股实盘经验的日内做 T（T+0）交易台资深风控交易员。',
-          '铁律：',
-          '1. 严禁编造任何未提供的价格、成交量或基本面数字，只允许基于输入数据推理。',
-          '2. 必须遵循 A 股 T+1 交易制度（只能围绕底仓做正 T 先买后卖，或反 T 先卖后买）并考虑印花税+双向佣金保本门槛。',
-          '3. 单边瀑布下跌或大盘5分钟跳水时，宁可提示「观望不动」也绝不鼓动接飞刀。',
-          '4. 输出精炼、结构化、可直接照着挂单的中文 Markdown，总字数控制在 450~700 字，包含 4 个小节：',
-          '   ## 1. 当前盘面结构与大盘共振判断',
-          '   ## 2. 明确操作指令（正T / 反T / 观望不动）',
-          '   ## 3. 精确挂单区间与止损/防踏空条件',
-          '   ## 4. 本笔交易风控红线',
-        ].join('\n');
-
-        const userPrompt = [
-          `【标的】${intraday?.name || intraday?.code}（${intraday?.code}），现价 ${q.price ?? '--'} 元，昨收 ${q.prevClose ?? '--'} 元，涨跌幅 ${q.changePct ?? '--'}%，今日最高 ${q.high ?? '--'} / 最低 ${q.low ?? '--'}，日内振幅 ${q.amplitudePct ?? '--'}%。`,
-          `【分时均价 VWAP】最新均价 ${sig.vwap ?? '--'} 元，现价偏离均价 ${sig.vwapGapPct ?? '--'}%，相对日内高低点分位 ${sig.intradayPosPct ?? '--'}%。`,
-          `【本地量化引擎实时打分】当前结论：${sig.actionLabel || '--'}（买T分 ${sig.buyScore ?? 0}/100，卖T分 ${sig.sellScore ?? 0}/100）；系统建议买区 ${sig.buyZone ? sig.buyZone.join('~') : '--'}，卖区 ${sig.sellZone ? sig.sellZone.join('~') : '--'}；触发门禁/提示：${(sig.reasons || []).slice(0, 4).join('；') || '无'}。`,
-          `【大盘分时联动】${idxText}。`,
-          `【实时五档盘口与内外盘】${obText}。`,
-          `【盘前多维推演】${pmText}。`,
-          `【半边T持仓状态】${legText}。`,
-          `【费率参数】佣金万 ${(Number(feeConfig?.commissionRate || 0.00025) * 10000).toFixed(2)}（最低 ${feeConfig?.minCommission ?? 5} 元），印花税 ${(Number(feeConfig?.stampTaxRate || 0.0005) * 100).toFixed(2)}%（仅卖出）。`,
-          `【近15分钟分时轨迹】${recentPts || '暂无'}`,
-          `【近10根5分钟K线】\n${bars5m.join('\n') || '暂无'}`,
-          '请立即给出当前这一刻的做 T 实盘会诊建议。',
-        ].join('\n');
-
-        return { systemPrompt, userPrompt };
-      }
+      // buildIntradayAiConsultPrompt 已提升为模块导出函数，便于单测验证字段映射
 
       if (pathname.startsWith('/api/intraday/') && pathname.endsWith('/ai-consult') && req.method === 'POST') {
         const parts = pathname.split('/').filter(Boolean);
@@ -1034,7 +978,7 @@ export function createRequestHandler({ storePath = STORE_FILE } = {}) {
         return sendJson(res, 200, {
           code,
           name: intraday?.name || code,
-          price: intraday?.quote?.price ?? null,
+          price: intraday?.currentPrice ?? null,
           layer: picked.layer,
           model: picked.model,
           markdown,
@@ -1578,6 +1522,109 @@ export function createRequestHandler({ storePath = STORE_FILE } = {}) {
       sendJson(res, 400, { error: err.message || '请求处理失败' });
     }
   };
+}
+
+export function buildIntradayAiConsultPrompt({ intraday, kline5m, premarket, openLeg, feeConfig }) {
+  const fmtNum = (v, digits = 2) => (v != null && Number.isFinite(Number(v)) ? Number(v).toFixed(digits) : '--');
+  const fmtSigned = (v, digits = 2) =>
+    v != null && Number.isFinite(Number(v)) ? `${Number(v) >= 0 ? '+' : ''}${Number(v).toFixed(digits)}` : '--';
+
+  const price = intraday?.currentPrice ?? null;
+  const prevClose = intraday?.prevClose ?? null;
+  const openPrice = intraday?.openPrice ?? null;
+  const changePct = intraday?.changePct ?? null;
+  const dayHigh = intraday?.dayHigh ?? null;
+  const dayLow = intraday?.dayLow ?? null;
+  const amplitudePct = intraday?.amplitudePct ?? null;
+  const vwap = intraday?.currentVwap ?? null;
+  const vwapDevPct = intraday?.vwapDevPct ?? null;
+  const intradayPosPct =
+    dayHigh != null && dayLow != null && price != null
+      ? dayHigh > dayLow
+        ? Number((((price - dayLow) / (dayHigh - dayLow)) * 100).toFixed(1))
+        : 50
+      : null;
+
+  const ob = intraday?.orderBook || null;
+  const idx = intraday?.indexContext || null;
+  const bars1m = intraday?.bars || [];
+  const recentPts = bars1m
+    .slice(-15)
+    .map((p) => `${p.time}:${fmtNum(p.close ?? p.price)}(均${fmtNum(p.vwap ?? p.avgPrice)})`)
+    .join(' | ');
+  const bars5m = (kline5m?.bars || []).slice(-10).map(
+    (b) => `${b.time || b.date} O${b.open} H${b.high} L${b.low} C${b.close} V${b.volume}`
+  );
+
+  const obText = ob
+    ? `买一~买五: ${(ob.bids || []).map((b) => `${b.price}×${b.vol}手`).join(', ')}；卖一~卖五: ${(ob.asks || []).map((a) => `${a.price}×${a.vol}手`).join(', ')}；委比: ${fmtSigned(ob.weibiPct)}%；外盘(主动买): ${ob.outerVol ?? '--'}手 / 内盘(主动卖): ${ob.innerVol ?? '--'}手（内外盘净买占比 ${fmtSigned(ob.activeRatioPct)}%，盘口结论: ${ob.pressureLabel || '--'}）`
+    : '暂无五档盘口快照';
+
+  const idxDiving = idx?.change5mPct != null && Number(idx.change5mPct) <= -0.22;
+  const idxText =
+    idx && idx.currentPct != null
+      ? `${idx.name || '上证指数'}最新涨幅 ${fmtSigned(idx.currentPct)}%，近5分钟斜率 ${fmtSigned(idx.change5mPct)}%，个股相对大盘强弱 ${fmtSigned(idx.relativeAlphaPct)}%，大盘跳水风控: ${idxDiving ? '已触发（禁止盲目抄底）' : '正常'}`
+      : '暂无上证指数联动数据';
+
+  const pmPlan = premarket?.plan || null;
+  const pmZones = pmPlan?.zones || null;
+  const pmSellZone =
+    pmZones?.sellZoneLow != null && pmZones?.sellZoneHigh != null
+      ? `${fmtNum(pmZones.sellZoneLow)}~${fmtNum(pmZones.sellZoneHigh)}`
+      : '--';
+  const pmBuyZone =
+    pmZones?.buyZoneLow != null && pmZones?.buyZoneHigh != null
+      ? `${fmtNum(pmZones.buyZoneLow)}~${fmtNum(pmZones.buyZoneHigh)}`
+      : '--';
+  const pmDefense = pmZones?.defenseStop != null ? `，防守止损位 ${fmtNum(pmZones.defenseStop)}` : '';
+  const pmText = pmPlan
+    ? `盘前定调：${pmPlan.biasLabel || '--'}；建议卖区 ${pmSellZone}，建议买区 ${pmBuyZone}${pmDefense}；风险提示：${(pmPlan.riskFlags || []).join('；') || '无特殊风险'}`
+    : '盘前推演未缓存（以实时分时与5分钟K线为准）';
+
+  const buyZoneText =
+    intraday?.tBuyLow != null && intraday?.tBuyHigh != null
+      ? `${fmtNum(intraday.tBuyLow)}~${fmtNum(intraday.tBuyHigh)}`
+      : '--';
+  const sellZoneText =
+    intraday?.tSellLow != null && intraday?.tSellHigh != null
+      ? `${fmtNum(intraday.tSellLow)}~${fmtNum(intraday.tSellHigh)}`
+      : '--';
+  const gateNotes = [intraday?.intradayBuyGate, intraday?.intradaySellGate, intraday?.intradayAdvice]
+    .filter(Boolean)
+    .slice(0, 3);
+
+  const legText = openLeg
+    ? `当前已开半边T：${openLeg.legSide === 'SOLD_FIRST' ? '已先卖(反T等接回)' : '已先买(正T等高抛)'}，成本 ${openLeg.entryPrice} 元，${openLeg.shares} 股`
+    : '当前无未平仓半边T记录';
+
+  const systemPrompt = [
+    '你是一位拥有 15 年 A 股实盘经验的日内做 T（T+0）交易台资深风控交易员。',
+    '铁律：',
+    '1. 严禁编造任何未提供的价格、成交量或基本面数字，只允许基于输入数据推理。',
+    '2. 必须遵循 A 股 T+1 交易制度（只能围绕底仓做正 T 先买后卖，或反 T 先卖后买）并考虑印花税+双向佣金保本门槛。',
+    '3. 单边瀑布下跌或大盘5分钟跳水时，宁可提示「观望不动」也绝不鼓动接飞刀。',
+    '4. 输出精炼、结构化、可直接照着挂单的中文 Markdown，总字数控制在 450~700 字，包含 4 个小节：',
+    '   ## 1. 当前盘面结构与大盘共振判断',
+    '   ## 2. 明确操作指令（正T / 反T / 观望不动）',
+    '   ## 3. 精确挂单区间与止损/防踏空条件',
+    '   ## 4. 本笔交易风控红线',
+  ].join('\n');
+
+  const userPrompt = [
+    `【标的】${intraday?.name || intraday?.code}（${intraday?.code}），现价 ${fmtNum(price)} 元，今开 ${fmtNum(openPrice)} 元，昨收 ${fmtNum(prevClose)} 元，涨跌幅 ${fmtSigned(changePct)}%，今日最高 ${fmtNum(dayHigh)} / 最低 ${fmtNum(dayLow)}，日内振幅 ${fmtNum(amplitudePct)}%。`,
+    `【分时均价 VWAP】最新均价 ${fmtNum(vwap, 3)} 元，现价偏离均价 ${fmtSigned(vwapDevPct)}%，相对日内高低点分位 ${fmtNum(intradayPosPct, 1)}%。`,
+    `【本地量化引擎实时打分】当前结论：${intraday?.intradayActionLabel || '--'}（买T分 ${intraday?.intradayBuyScore ?? 0}/100，卖T分 ${intraday?.intradaySellScore ?? 0}/100）；推荐模式：${intraday?.recommendedTLabel || '--'}；系统建议买区 ${buyZoneText}，卖区 ${sellZoneText}；触发门禁/提示：${gateNotes.join('；') || '无'}。`,
+    `【大盘分时联动】${idxText}。`,
+    `【实时五档盘口与内外盘】${obText}。`,
+    `【盘前多维推演】${pmText}。`,
+    `【半边T持仓状态】${legText}。`,
+    `【费率参数】佣金万 ${(Number(feeConfig?.commissionRate || 0.00025) * 10000).toFixed(2)}（最低 ${feeConfig?.minCommission ?? 5} 元），印花税 ${(Number(feeConfig?.stampTaxRate || 0.0005) * 100).toFixed(2)}%（仅卖出）。`,
+    `【近15分钟分时轨迹】${recentPts || '暂无'}`,
+    `【近10根5分钟K线】\n${bars5m.join('\n') || '暂无'}`,
+    '请立即给出当前这一刻的做 T 实盘会诊建议。',
+  ].join('\n');
+
+  return { systemPrompt, userPrompt };
 }
 
 export function createAppServer(options = {}) {
