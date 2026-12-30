@@ -1640,7 +1640,100 @@ function setupEvents() {
       scanAllHoldingsSignals(true);
     }
   });
+
+  document.getElementById('btnIntradayAiConsult')?.addEventListener('click', () => window.runIntradayAiConsult(false));
+  document.getElementById('btnReRunIntradayAi')?.addEventListener('click', () => window.runIntradayAiConsult(true));
+  document.getElementById('btnCloseIntradayAi')?.addEventListener('click', () => {
+    const c = document.getElementById('intradayAiConsultCard');
+    if (c) c.style.display = 'none';
+  });
 }
+
+function escapeConsultHtml(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function renderConsultMd(md) {
+  const lines = escapeConsultHtml(md).split(/\r?\n/);
+  let html = '';
+  let inUl = false;
+  const fmtInline = (t) => t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) {
+      if (inUl) { html += '</ul>'; inUl = false; }
+      continue;
+    }
+    if (line.startsWith('### ')) {
+      if (inUl) { html += '</ul>'; inUl = false; }
+      html += `<h3>${fmtInline(line.slice(4))}</h3>`;
+    } else if (line.startsWith('## ') || line.startsWith('# ')) {
+      if (inUl) { html += '</ul>'; inUl = false; }
+      html += `<h2>${fmtInline(line.replace(/^#+\s+/, ''))}</h2>`;
+    } else if (/^[-*•]\s+/.test(line) || /^\d+\.\s+/.test(line)) {
+      if (!inUl) { html += '<ul>'; inUl = true; }
+      html += `<li>${fmtInline(line.replace(/^([-*•]|\d+\.)\s+/, ''))}</li>`;
+    } else {
+      if (inUl) { html += '</ul>'; inUl = false; }
+      html += `<p>${fmtInline(line)}</p>`;
+    }
+  }
+  if (inUl) html += '</ul>';
+  return html;
+}
+
+window.runIntradayAiConsult = async () => {
+  if (!selectedCode) return;
+  const card = document.getElementById('intradayAiConsultCard');
+  const meta = document.getElementById('intradayAiMeta');
+  const body = document.getElementById('intradayAiBody');
+  const btn = document.getElementById('btnIntradayAiConsult');
+  if (!card || !body) return;
+
+  card.style.display = 'block';
+  card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  if (meta) meta.textContent = `正在汇总 ${selectedCode} 实时分时 + 五档盘口 + 上证联动 + 5m K线并请求你绑定的大模型（约 3~12 秒）...`;
+  body.innerHTML = '<div class="muted" style="padding:8px 0">🤖 AI 交易台会诊中，请稍候...</div>';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '🤖 会诊中...';
+  }
+
+  try {
+    const cloudLlm = window.PatSync?.getActiveCloudLlmForRequest?.() || undefined;
+    const openLeg = (dashState?.intradayOpenLegs || []).find((x) => x.code === selectedCode) || undefined;
+    const res = await api(`/api/intraday/${selectedCode}/ai-consult`, {
+      method: 'POST',
+      body: JSON.stringify({ openLeg, llmConfig: cloudLlm }),
+    });
+    const tokStr = res.usage?.total_tokens ? ` · ${res.usage.total_tokens} tokens` : '';
+    if (meta) {
+      meta.textContent = `${res.name}(${res.code}) · ${res.layer} (${res.model}) · 现价 ${res.price ?? '--'} · ${new Date(res.generatedAt).toLocaleTimeString('zh-CN')}${tokStr}`;
+    }
+    const reasonHtml = res.reasoning
+      ? `<details style="margin-bottom:6px;font-size:11px;color:#94a3b8"><summary style="cursor:pointer">查看大模型推理过程</summary><div style="margin-top:4px;white-space:pre-wrap;padding:6px;background:rgba(15,23,42,0.7);border-radius:6px">${escapeConsultHtml(res.reasoning)}</div></details>`
+      : '';
+    body.innerHTML = reasonHtml + renderConsultMd(res.markdown);
+  } catch (err) {
+    if (meta) meta.textContent = '尚未绑定或调用失败';
+    body.innerHTML = `
+      <div style="color:#fca5a5;line-height:1.6">
+        ⚠️ ${escapeConsultHtml(err.message)}
+        <div style="margin-top:8px">
+          <a href="/#settings" class="ht-btn" style="display:inline-block;background:#4f46e5;text-decoration:none;padding:5px 10px">⚙️ 去绑定我自己的 Gemini / GPT / DeepSeek Key →</a>
+        </div>
+      </div>
+    `;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🤖 AI做T会诊';
+    }
+  }
+};
 
 setupEvents();
 // 首屏先秒出侧边栏 + 当前股，盘中 3 秒后再静默初始化全持仓扫盘，绝不与切股抢连接

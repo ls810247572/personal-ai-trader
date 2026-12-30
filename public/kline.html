@@ -44,6 +44,7 @@
         <option value="30">30秒</option>
         <option value="0">暂停</option>
       </select>
+      <button id="btnIntradayAiConsult" class="btn-ai-consult" title="按需调用你绑定的 Gemini / GPT / DeepSeek 对当前分时、五档盘口、大盘联动与5m K线进行实时做T会诊（不点击 0 消耗）">🤖 AI做T会诊</button>
       <button id="btnSoundToggle" class="btn-ghost" title="开启或关闭盘中中文语音播报提醒">🔊 语音开</button>
       <button id="btnSoundTest" class="btn-ghost" title="试听中文语音播报（股票名称+买入/卖出提示）">试听播报</button>
       <button id="btnManualRefresh" class="btn-pri">刷新</button>
@@ -98,8 +99,20 @@
       </section>
     </main>
 
-    <!-- 右侧：半边T追踪 + 当日分时做 T 主力诊断 + 五档盘口 + 盘前推演 + K 线辅助共振 -->
+    <!-- 右侧：AI做T会诊(按需) + 半边T追踪 + 当日分时做 T 主力诊断 + 五档盘口 + 盘前推演 + K 线辅助共振 -->
     <aside class="k-drawer">
+      <div class="drawer-card ai-consult-card" id="intradayAiConsultCard" style="display:none">
+        <div class="drawer-head" style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+          <span>🤖 AI 做 T 实时会诊</span>
+          <div style="display:flex;gap:5px">
+            <button type="button" id="btnReRunIntradayAi" class="ht-btn ghost" style="padding:2px 7px;font-size:10.5px">🔄 重诊</button>
+            <button type="button" id="btnCloseIntradayAi" class="ht-btn ghost" style="padding:2px 7px;font-size:10.5px">✕</button>
+          </div>
+        </div>
+        <div id="intradayAiMeta" class="muted" style="font-size:10.5px;margin-bottom:6px"></div>
+        <div id="intradayAiBody" class="ai-consult-md"></div>
+      </div>
+
       <div class="drawer-card" id="halfTCard">
         <div class="drawer-head">🎯 半边 T 实时追踪（已卖/已买保利润）</div>
         <div id="halfTTrackerBody"></div>

@@ -655,9 +655,10 @@ window.runF10AiDeepAnalysis = async (code, forceRefresh = false) => {
     btn.textContent = '🤖 AI 深度解读中...';
   }
   try {
+    const cloudLlm = window.PatSync?.getActiveCloudLlmForRequest?.() || undefined;
     const res = await api(`/api/f10/${code}/ai-report`, {
       method: 'POST',
-      body: JSON.stringify({ refresh: forceRefresh }),
+      body: JSON.stringify({ refresh: forceRefresh, llmConfig: cloudLlm }),
     });
     f10AiClientCache.set(code, res);
     displayF10AiCard(res);

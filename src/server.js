@@ -876,6 +876,174 @@ export function createRequestHandler({ storePath = STORE_FILE } = {}) {
         return sendJson(res, 200, report);
       }
 
+      function resolveLlmTarget(body, routerConfig) {
+        const reqCfg = body?.llmConfig;
+        if (reqCfg && typeof reqCfg === 'object' && reqCfg.apiKey && reqCfg.baseUrl) {
+          return {
+            layer: String(reqCfg.layer || '个人浏览器 Key'),
+            baseUrl: String(reqCfg.baseUrl).trim().replace(/\/+$/, ''),
+            model: String(reqCfg.model || 'gemini-2.5-flash').trim(),
+            apiKey: String(reqCfg.apiKey).trim(),
+            fromClient: true,
+          };
+        }
+        const l3 = routerConfig?.layer3 || {};
+        const l2 = routerConfig?.layer2 || {};
+        if (l3.apiKey && l3.baseUrl) {
+          return {
+            layer: 'Layer 3',
+            baseUrl: String(l3.baseUrl).trim().replace(/\/+$/, ''),
+            model: String(l3.model || 'deepseek-reasoner').trim(),
+            apiKey: String(l3.apiKey).trim(),
+            fromClient: false,
+          };
+        }
+        if (l2.apiKey && l2.baseUrl) {
+          return {
+            layer: 'Layer 2',
+            baseUrl: String(l2.baseUrl).trim().replace(/\/+$/, ''),
+            model: String(l2.model || 'deepseek-chat').trim(),
+            apiKey: String(l2.apiKey).trim(),
+            fromClient: false,
+          };
+        }
+        return null;
+      }
+
+      function buildIntradayAiConsultPrompt({ intraday, kline5m, premarket, openLeg, feeConfig }) {
+        const q = intraday?.quote || {};
+        const sig = intraday?.signal || {};
+        const ob = intraday?.orderBook || null;
+        const idx = intraday?.indexContext || null;
+        const points = intraday?.points || [];
+        const recentPts = points.slice(-15).map((p) => `${p.time}:${p.price}(均${p.avgPrice})`).join(' | ');
+        const bars5m = (kline5m?.bars || []).slice(-10).map(
+          (b) => `${b.time || b.date} O${b.open} H${b.high} L${b.low} C${b.close} V${b.volume}`
+        );
+
+        const obText = ob
+          ? `买一~买五: ${(ob.bids || []).map((b) => `${b.price}×${b.vol}手`).join(', ')}；卖一~卖五: ${(ob.asks || []).map((a) => `${a.price}×${a.vol}手`).join(', ')}；委比: ${ob.weibiPct ?? '--'}%；外盘(主动买): ${ob.outerVol ?? '--'}手 / 内盘(主动卖): ${ob.innerVol ?? '--'}手（外盘占比 ${ob.activeRatioPct ?? '--'}%）`
+          : '暂无五档盘口快照';
+
+        const idxText = idx
+          ? `上证指数最新涨幅 ${idx.changePct >= 0 ? '+' : ''}${idx.changePct}%，近5分钟斜率 ${idx.slope5mPct >= 0 ? '+' : ''}${idx.slope5mPct}%，大盘跳水风控: ${idx.isDiving ? '已触发（禁止盲目抄底）' : '正常'}`
+          : '暂无上证指数联动数据';
+
+        const pmPlan = premarket?.plan || null;
+        const pmText = pmPlan
+          ? `盘前定调：${pmPlan.tModeLabel || '--'}；建议卖区 ${pmPlan.sellZone?.[0] ?? '--'}~${pmPlan.sellZone?.[1] ?? '--'}，建议买区 ${pmPlan.buyZone?.[0] ?? '--'}~${pmPlan.buyZone?.[1] ?? '--'}；风险提示：${(pmPlan.riskFlags || []).join('；') || '无特殊风险'}`
+          : '盘前推演未缓存（以实时分时与5分钟K线为准）';
+
+        const legText = openLeg
+          ? `当前已开半边T：${openLeg.legSide === 'SOLD_FIRST' ? '已先卖(反T等接回)' : '已先买(正T等高抛)'}，成本 ${openLeg.entryPrice} 元，${openLeg.shares} 股`
+          : '当前无未平仓半边T记录';
+
+        const systemPrompt = [
+          '你是一位拥有 15 年 A 股实盘经验的日内做 T（T+0）交易台资深风控交易员。',
+          '铁律：',
+          '1. 严禁编造任何未提供的价格、成交量或基本面数字，只允许基于输入数据推理。',
+          '2. 必须遵循 A 股 T+1 交易制度（只能围绕底仓做正 T 先买后卖，或反 T 先卖后买）并考虑印花税+双向佣金保本门槛。',
+          '3. 单边瀑布下跌或大盘5分钟跳水时，宁可提示「观望不动」也绝不鼓动接飞刀。',
+          '4. 输出精炼、结构化、可直接照着挂单的中文 Markdown，总字数控制在 450~700 字，包含 4 个小节：',
+          '   ## 1. 当前盘面结构与大盘共振判断',
+          '   ## 2. 明确操作指令（正T / 反T / 观望不动）',
+          '   ## 3. 精确挂单区间与止损/防踏空条件',
+          '   ## 4. 本笔交易风控红线',
+        ].join('\n');
+
+        const userPrompt = [
+          `【标的】${intraday?.name || intraday?.code}（${intraday?.code}），现价 ${q.price ?? '--'} 元，昨收 ${q.prevClose ?? '--'} 元，涨跌幅 ${q.changePct ?? '--'}%，今日最高 ${q.high ?? '--'} / 最低 ${q.low ?? '--'}，日内振幅 ${q.amplitudePct ?? '--'}%。`,
+          `【分时均价 VWAP】最新均价 ${sig.vwap ?? '--'} 元，现价偏离均价 ${sig.vwapGapPct ?? '--'}%，相对日内高低点分位 ${sig.intradayPosPct ?? '--'}%。`,
+          `【本地量化引擎实时打分】当前结论：${sig.actionLabel || '--'}（买T分 ${sig.buyScore ?? 0}/100，卖T分 ${sig.sellScore ?? 0}/100）；系统建议买区 ${sig.buyZone ? sig.buyZone.join('~') : '--'}，卖区 ${sig.sellZone ? sig.sellZone.join('~') : '--'}；触发门禁/提示：${(sig.reasons || []).slice(0, 4).join('；') || '无'}。`,
+          `【大盘分时联动】${idxText}。`,
+          `【实时五档盘口与内外盘】${obText}。`,
+          `【盘前多维推演】${pmText}。`,
+          `【半边T持仓状态】${legText}。`,
+          `【费率参数】佣金万 ${(Number(feeConfig?.commissionRate || 0.00025) * 10000).toFixed(2)}（最低 ${feeConfig?.minCommission ?? 5} 元），印花税 ${(Number(feeConfig?.stampTaxRate || 0.0005) * 100).toFixed(2)}%（仅卖出）。`,
+          `【近15分钟分时轨迹】${recentPts || '暂无'}`,
+          `【近10根5分钟K线】\n${bars5m.join('\n') || '暂无'}`,
+          '请立即给出当前这一刻的做 T 实盘会诊建议。',
+        ].join('\n');
+
+        return { systemPrompt, userPrompt };
+      }
+
+      if (pathname.startsWith('/api/intraday/') && pathname.endsWith('/ai-consult') && req.method === 'POST') {
+        const parts = pathname.split('/').filter(Boolean);
+        const code = String(parts[2] || '').replace(/\D/g, '').padStart(6, '0');
+        if (code.length !== 6) return sendJson(res, 400, { error: '请输入 6 位股票代码' });
+
+        const body = await readJsonBody(req).catch(() => ({}));
+        const picked = resolveLlmTarget(body, state.routerConfig);
+        if (!picked) {
+          return sendJson(res, 400, {
+            error: '尚未绑定你的大模型 API Key。请点左上角「← 工作台 → 设置 → C 方案 AI 模型分层接口」，选择 Gemini / OpenAI GPT / OpenRouter / DeepSeek 并填入你自己的 API Key 保存（云端模式下 Key 仅存在你自己的浏览器中）。',
+          });
+        }
+
+        const view = computeDashboardView();
+        const [intraday, kline5m] = await Promise.all([
+          buildStockIntradayResponse(code, view),
+          buildStockKlineResponse(code, '5m', 36, view),
+        ]);
+        const pmHit = premarketMem.get(`pm_one_${code}`);
+        const openLeg =
+          body.openLeg ||
+          (state.intradayOpenLegs || []).find((x) => x.code === code) ||
+          null;
+
+        const { systemPrompt, userPrompt } = buildIntradayAiConsultPrompt({
+          intraday,
+          kline5m,
+          premarket: pmHit?.data || null,
+          openLeg,
+          feeConfig: state.feeConfig,
+        });
+
+        const endpoint = `${picked.baseUrl}/chat/completions`;
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${picked.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: picked.model,
+            temperature: 0.2,
+            max_tokens: 1400,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt },
+            ],
+          }),
+          signal: AbortSignal.timeout(45000),
+        });
+
+        if (!resp.ok) {
+          const errTxt = (await resp.text().catch(() => '')).slice(0, 240);
+          return sendJson(res, 502, { error: `大模型接口返回 HTTP ${resp.status}：${errTxt}` });
+        }
+        const json = await resp.json();
+        const msg = json?.choices?.[0]?.message || {};
+        const markdown = String(msg.content || '').trim();
+        const reasoning = String(msg.reasoning_content || '').trim();
+        if (!markdown) {
+          return sendJson(res, 502, { error: '大模型返回内容为空，请检查模型名与账户额度' });
+        }
+
+        return sendJson(res, 200, {
+          code,
+          name: intraday?.name || code,
+          price: intraday?.quote?.price ?? null,
+          layer: picked.layer,
+          model: picked.model,
+          markdown,
+          reasoning: reasoning ? reasoning.slice(0, 1000) : '',
+          usage: json?.usage || null,
+          generatedAt: new Date().toISOString(),
+        });
+      }
+
       if (pathname.startsWith('/api/f10/') && pathname.endsWith('/ai-report') && req.method === 'POST') {
         const parts = pathname.split('/').filter(Boolean);
         const code = String(parts[2] || '').replace(/\D/g, '').padStart(6, '0');
@@ -884,24 +1052,15 @@ export function createRequestHandler({ storePath = STORE_FILE } = {}) {
         const body = await readJsonBody(req).catch(() => ({}));
         const forceRefresh = Boolean(body.refresh) || url.searchParams.get('refresh') === '1';
 
-        // 自动选择已配置的实盘大模型（优先 Layer 3 强推理模型，未配则回退 Layer 2）
-        const l3 = state.routerConfig?.layer3 || {};
-        const l2 = state.routerConfig?.layer2 || {};
-        const picked =
-          l3.apiKey && l3.baseUrl
-            ? { layer: 'Layer 3', baseUrl: l3.baseUrl, model: l3.model || 'deepseek-reasoner', apiKey: l3.apiKey }
-            : l2.apiKey && l2.baseUrl
-              ? { layer: 'Layer 2', baseUrl: l2.baseUrl, model: l2.model || 'deepseek-chat', apiKey: l2.apiKey }
-              : null;
-
+        const picked = resolveLlmTarget(body, state.routerConfig);
         if (!picked) {
           return sendJson(res, 400, {
-            error: '尚未配置云端大模型 API Key。请先回到「工作台 → 设置 → C 方案 AI 模型分层接口」填入你的 DeepSeek / 通义千问 / GLM API Key 并保存。',
+            error: '尚未配置云端大模型 API Key。请先回到「工作台 → 设置 → C 方案 AI 模型分层接口」填入你自己的 Gemini / GPT / DeepSeek API Key 并保存（云端模式下 Key 仅存在你自己的浏览器中）。',
           });
         }
 
         const cacheKey = `${code}_${picked.model}`;
-        const hit = f10AiMem.get(cacheKey);
+        const hit = !picked.fromClient ? f10AiMem.get(cacheKey) : null;
         if (!forceRefresh && hit && Date.now() < hit.expiresAt) {
           return sendJson(res, 200, { ...hit.data, cached: true });
         }
@@ -910,7 +1069,7 @@ export function createRequestHandler({ storePath = STORE_FILE } = {}) {
         const analysis = analyzeF10Impact(raw);
         const { systemPrompt, userPrompt } = buildF10AiPrompt(analysis);
 
-        const endpoint = `${picked.baseUrl.replace(/\/$/, '')}/chat/completions`;
+        const endpoint = `${picked.baseUrl}/chat/completions`;
         const resp = await fetch(endpoint, {
           method: 'POST',
           headers: {
@@ -954,7 +1113,9 @@ export function createRequestHandler({ storePath = STORE_FILE } = {}) {
           generatedAt: new Date().toISOString(),
           cached: false,
         };
-        f10AiMem.set(cacheKey, { data, expiresAt: Date.now() + 30 * 60 * 1000 });
+        if (!picked.fromClient) {
+          f10AiMem.set(cacheKey, { data, expiresAt: Date.now() + 30 * 60 * 1000 });
+        }
         return sendJson(res, 200, data);
       }
 

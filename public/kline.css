@@ -269,3 +269,28 @@ html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(-
 .ht-btn.ghost { background: #1e293b; border: 1px solid var(--border); color: #cbd5e1; }
 .ht-active-box { background: rgba(15, 23, 42, 0.75); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 8px; padding: 8px; font-size: 11.5px; line-height: 1.5; }
 .ht-profit-warn { background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.45); color: #fde68a; border-radius: 6px; padding: 5px 7px; margin: 6px 0; font-size: 11px; }
+
+/* AI 做 T 实时会诊按钮与卡片 */
+.btn-ai-consult {
+  background: linear-gradient(135deg, #6366f1, #8b5cf6);
+  border: 1px solid rgba(167, 139, 250, 0.65);
+  color: #fff;
+  border-radius: 7px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-ai-consult:hover { filter: brightness(1.1); }
+.btn-ai-consult:disabled { opacity: 0.6; cursor: wait; }
+.ai-consult-card {
+  border-color: rgba(139, 92, 246, 0.55) !important;
+  background: linear-gradient(180deg, rgba(30, 27, 75, 0.55), rgba(15, 23, 42, 0.92)) !important;
+}
+.ai-consult-md { font-size: 11.8px; line-height: 1.62; color: #e2e8f0; }
+.ai-consult-md h2, .ai-consult-md h3 { font-size: 12.2px; color: #c4b5fd; margin: 8px 0 4px; }
+.ai-consult-md ul { margin: 3px 0 6px; padding-left: 16px; }
+.ai-consult-md li { margin: 2px 0; }
+.ai-consult-md p { margin: 4px 0; }
+.ai-consult-md strong { color: #f8fafc; }

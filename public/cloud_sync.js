@@ -123,6 +123,87 @@
     return `codes=${encodeURIComponent((codes || []).join(','))}`;
   }
 
+  // 云端独立大模型 API Key 管理：仅存在当前访客自己的浏览器 localStorage，绝不写入共享云端服务器
+  const CLOUD_LLM_KEY = 'pat_user_llm_config';
+
+  function getCloudLlmConfig() {
+    const def = {
+      staleThresholdSeconds: 90,
+      layer2: { baseUrl: '', model: '', apiKey: '' },
+      layer3: { baseUrl: '', model: '', apiKey: '' },
+    };
+    if (!IS_CLOUD) return null;
+    const saved = readJson(CLOUD_LLM_KEY, null);
+    if (!saved || typeof saved !== 'object') return def;
+    return {
+      staleThresholdSeconds: Number(saved.staleThresholdSeconds || 90),
+      layer2: {
+        baseUrl: String(saved.layer2?.baseUrl || '').trim(),
+        model: String(saved.layer2?.model || '').trim(),
+        apiKey: String(saved.layer2?.apiKey || '').trim(),
+      },
+      layer3: {
+        baseUrl: String(saved.layer3?.baseUrl || '').trim(),
+        model: String(saved.layer3?.model || '').trim(),
+        apiKey: String(saved.layer3?.apiKey || '').trim(),
+      },
+    };
+  }
+
+  function saveCloudLlmConfig(patch) {
+    if (!IS_CLOUD) return null;
+    const cur = getCloudLlmConfig();
+    const next = {
+      staleThresholdSeconds: Math.max(10, Number(patch?.staleThresholdSeconds || cur.staleThresholdSeconds || 90)),
+      layer2: {
+        baseUrl: String(patch?.layer2?.baseUrl ?? cur.layer2.baseUrl).trim(),
+        model: String(patch?.layer2?.model ?? cur.layer2.model).trim(),
+        apiKey: patch?.layer2?.clearApiKey
+          ? ''
+          : String(patch?.layer2?.apiKey || '').trim() || cur.layer2.apiKey,
+      },
+      layer3: {
+        baseUrl: String(patch?.layer3?.baseUrl ?? cur.layer3.baseUrl).trim(),
+        model: String(patch?.layer3?.model ?? cur.layer3.model).trim(),
+        apiKey: patch?.layer3?.clearApiKey
+          ? ''
+          : String(patch?.layer3?.apiKey || '').trim() || cur.layer3.apiKey,
+      },
+    };
+    writeJson(CLOUD_LLM_KEY, next);
+    return next;
+  }
+
+  function clearCloudLlmConfig() {
+    if (!IS_CLOUD) return;
+    try {
+      localStorage.removeItem(CLOUD_LLM_KEY);
+    } catch {}
+  }
+
+  function getActiveCloudLlmForRequest() {
+    if (!IS_CLOUD) return null;
+    const cfg = getCloudLlmConfig();
+    if (!cfg) return null;
+    if (cfg.layer3.apiKey && cfg.layer3.baseUrl) {
+      return {
+        layer: 'Layer 3 (个人浏览器 Key)',
+        baseUrl: cfg.layer3.baseUrl,
+        model: cfg.layer3.model || 'gemini-2.5-pro',
+        apiKey: cfg.layer3.apiKey,
+      };
+    }
+    if (cfg.layer2.apiKey && cfg.layer2.baseUrl) {
+      return {
+        layer: 'Layer 2 (个人浏览器 Key)',
+        baseUrl: cfg.layer2.baseUrl,
+        model: cfg.layer2.model || 'gemini-2.5-flash',
+        apiKey: cfg.layer2.apiKey,
+      };
+    }
+    return null;
+  }
+
   window.PatSync = {
     IS_CLOUD,
     readJson,
@@ -137,5 +218,9 @@
     getActiveStockCodes,
     getWatchlistCodes,
     buildCodesParam,
+    getCloudLlmConfig,
+    saveCloudLlmConfig,
+    clearCloudLlmConfig,
+    getActiveCloudLlmForRequest,
   };
 })();

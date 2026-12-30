@@ -373,10 +373,15 @@
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
             <span class="muted">一键填入常用接口：</span>
-            <button type="button" class="btn btn-ghost btn-sm" onclick="applyLlmPreset('deepseek')">DeepSeek（推荐）</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="applyLlmPreset('gemini')">Google Gemini</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="applyLlmPreset('openai')">OpenAI GPT</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="applyLlmPreset('openrouter')">OpenRouter (GPT/Gemini)</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="applyLlmPreset('deepseek')">DeepSeek</button>
             <button type="button" class="btn btn-ghost btn-sm" onclick="applyLlmPreset('qwen')">通义千问 Qwen</button>
             <button type="button" class="btn btn-ghost btn-sm" onclick="applyLlmPreset('glm')">智谱 GLM</button>
-            <button type="button" class="btn btn-ghost btn-sm" onclick="applyLlmPreset('openai')">OpenAI</button>
+          </div>
+          <div id="cloudLlmNotice" class="muted" style="display:none;margin-bottom:10px;padding:8px 10px;border-radius:8px;background:rgba(56,189,248,0.1);border:1px solid rgba(56,189,248,0.28);font-size:12px;line-height:1.5">
+            🔒 <strong>云端隐私隔离模式</strong>：你填写的 API Key <strong>仅保存在你自己的浏览器本地（localStorage）</strong>，绝不会上传或共享给他人；别人打开此链接也必须绑定他们自己的大模型 Key。
           </div>
           <form id="routerSettingsForm" class="form-grid">
             <label class="full-span">行情过期暂停提醒阈值（秒）

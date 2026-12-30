@@ -589,7 +589,21 @@ function renderSettings(state) {
   document.getElementById('setTransfer').value = f.transferFeeRate;
   document.getElementById('setSlippage').value = f.slippageBps;
 
-  const rc = state.routerConfig;
+  const isCloud = Boolean(window.PatSync?.IS_CLOUD);
+  const cloudNotice = document.getElementById('cloudLlmNotice');
+  if (cloudNotice) cloudNotice.style.display = isCloud ? 'block' : 'none';
+
+  const rc = isCloud
+    ? (() => {
+        const c = window.PatSync.getCloudLlmConfig();
+        return {
+          staleThresholdSeconds: c.staleThresholdSeconds,
+          layer2: { baseUrl: c.layer2.baseUrl, model: c.layer2.model, hasApiKey: Boolean(c.layer2.apiKey) },
+          layer3: { baseUrl: c.layer3.baseUrl, model: c.layer3.model, hasApiKey: Boolean(c.layer3.apiKey) },
+        };
+      })()
+    : state.routerConfig;
+
   document.getElementById('setStaleSec').value = rc.staleThresholdSeconds;
   document.getElementById('setL2Url').value = rc.layer2.baseUrl || '';
   document.getElementById('setL2Model').value = rc.layer2.model || '';
@@ -600,12 +614,35 @@ function renderSettings(state) {
     const hasLive = rc.layer2.hasApiKey || rc.layer3.hasApiKey;
     modeBadge.className = `badge ${hasLive ? 'badge-ok' : 'badge-info'}`;
     modeBadge.textContent = hasLive
-      ? `已接入实盘 API（L2:${rc.layer2.hasApiKey ? '✓' : '未配'} · L3:${rc.layer3.hasApiKey ? '✓' : '未配'}）`
-      : '内置免费本地引擎（0 费用）';
+      ? `已接入实盘 API${isCloud ? '（仅本浏览器）' : ''}（L2:${rc.layer2.hasApiKey ? '✓' : '未配'} · L3:${rc.layer3.hasApiKey ? '✓' : '未配'}）`
+      : isCloud
+        ? '未绑定个人 Key（仅本浏览器生效）'
+        : '内置免费本地引擎（0 费用）';
   }
 }
 
 const LLM_PRESETS = {
+  gemini: {
+    name: 'Google Gemini (OpenAI 兼容接口)',
+    l2Url: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    l2Model: 'gemini-2.5-flash',
+    l3Url: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    l3Model: 'gemini-2.5-pro',
+  },
+  openai: {
+    name: 'OpenAI GPT',
+    l2Url: 'https://api.openai.com/v1',
+    l2Model: 'gpt-4o-mini',
+    l3Url: 'https://api.openai.com/v1',
+    l3Model: 'gpt-4.1',
+  },
+  openrouter: {
+    name: 'OpenRouter（一 Key 通调 GPT / Gemini）',
+    l2Url: 'https://openrouter.ai/api/v1',
+    l2Model: 'google/gemini-2.5-flash',
+    l3Url: 'https://openrouter.ai/api/v1',
+    l3Model: 'openai/gpt-4.1',
+  },
   deepseek: {
     name: 'DeepSeek',
     l2Url: 'https://api.deepseek.com/v1',
@@ -626,13 +663,6 @@ const LLM_PRESETS = {
     l2Model: 'glm-4-flash',
     l3Url: 'https://open.bigmodel.cn/api/paas/v4',
     l3Model: 'glm-4-plus',
-  },
-  openai: {
-    name: 'OpenAI',
-    l2Url: 'https://api.openai.com/v1',
-    l2Model: 'gpt-4o-mini',
-    l3Url: 'https://api.openai.com/v1',
-    l3Model: 'gpt-4.1',
   },
 };
 
@@ -1706,23 +1736,30 @@ async function init() {
 
   document.getElementById('routerSettingsForm').addEventListener('submit', async (e) => {
     e.preventDefault();
+    const payload = {
+      staleThresholdSeconds: Number(document.getElementById('setStaleSec').value),
+      layer2: {
+        baseUrl: document.getElementById('setL2Url').value.trim(),
+        model: document.getElementById('setL2Model').value.trim(),
+        apiKey: document.getElementById('setL2Key').value.trim(),
+      },
+      layer3: {
+        baseUrl: document.getElementById('setL3Url').value.trim(),
+        model: document.getElementById('setL3Model').value.trim(),
+        apiKey: document.getElementById('setL3Key').value.trim(),
+      },
+    };
+    if (window.PatSync?.IS_CLOUD) {
+      window.PatSync.saveCloudLlmConfig(payload);
+      document.getElementById('setL2Key').value = '';
+      document.getElementById('setL3Key').value = '';
+      showToast('已保存到你的浏览器本地', '🔒 API Key 仅保存在本机浏览器，不上传共享服务器，可立即使用 AI 做 T 会诊与 F10 解读。');
+      if (appState) renderSettings(appState);
+      return;
+    }
     await api('/api/settings', {
       method: 'POST',
-      body: JSON.stringify({
-        routerConfig: {
-          staleThresholdSeconds: Number(document.getElementById('setStaleSec').value),
-          layer2: {
-            baseUrl: document.getElementById('setL2Url').value.trim(),
-            model: document.getElementById('setL2Model').value.trim(),
-            apiKey: document.getElementById('setL2Key').value.trim(),
-          },
-          layer3: {
-            baseUrl: document.getElementById('setL3Url').value.trim(),
-            model: document.getElementById('setL3Model').value.trim(),
-            apiKey: document.getElementById('setL3Key').value.trim(),
-          },
-        },
-      }),
+      body: JSON.stringify({ routerConfig: payload }),
     });
     document.getElementById('setL2Key').value = '';
     document.getElementById('setL3Key').value = '';
@@ -1734,13 +1771,15 @@ async function init() {
     const out = document.getElementById('llmTestResult');
     if (out) out.textContent = `正在测试 ${layer === 'layer3' ? 'Layer 3' : 'Layer 2'} 连通性...`;
     try {
+      const cloudSaved = window.PatSync?.IS_CLOUD ? window.PatSync.getCloudLlmConfig()?.[layer] : null;
+      const typedKey = document.getElementById(layer === 'layer3' ? 'setL3Key' : 'setL2Key').value.trim();
       const res = await api('/api/settings/test-llm', {
         method: 'POST',
         body: JSON.stringify({
           layer,
           baseUrl: document.getElementById(layer === 'layer3' ? 'setL3Url' : 'setL2Url').value.trim(),
           model: document.getElementById(layer === 'layer3' ? 'setL3Model' : 'setL2Model').value.trim(),
-          apiKey: document.getElementById(layer === 'layer3' ? 'setL3Key' : 'setL2Key').value.trim(),
+          apiKey: typedKey || cloudSaved?.apiKey || '',
         }),
       });
       if (out) {
@@ -1787,6 +1826,8 @@ async function init() {
     activateTab('premarket');
   } else if (window.location.hash === '#review') {
     activateTab('review');
+  } else if (window.location.hash === '#settings') {
+    activateTab('settings');
   }
 
   window.addEventListener('storage', async (e) => {
