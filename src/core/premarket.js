@@ -675,22 +675,38 @@ export function buildPreMarketPlan({
   const refClose = pat.refClose || holding.prevClose || holding.costPrice || 10;
   const atrPct = clamp(pat.atrPct || 2.4, 1.1, 6.5);
 
-  // ---- 4 维度融合风控评估 ----
+  // ---- 4 维度融合风控评估（区分「大盘弱势但个股强势多头可轻仓正T」vs「个股弱势/雷区严禁正T」） ----
   let allowForwardT = true;
+  let forwardTMode = 'FULL'; // FULL(正常正T) | CAUTIOUS(强势多头轻仓正T) | BLOCKED(禁盲目正T)
   const riskFlags = [];
   const positiveFlags = [];
 
-  // 维度 1：大盘量能与情绪环境
-  if (macroEnv?.tStrategyBias === 'REVERSE_PREFERRED' || macroEnv?.tStrategyBias === 'CAUTIOUS_REVERSE') {
+  // 维度 1：大盘量能与情绪环境（不再一刀切封杀强势多头股的正T机会）
+  const macroCautious = macroEnv?.tStrategyBias === 'REVERSE_PREFERRED' || macroEnv?.tStrategyBias === 'CAUTIOUS_REVERSE';
+  const macroIce = macroEnv?.regime === 'ICE_REPAIR';
+  if (macroIce) {
     allowForwardT = false;
-    riskFlags.push(`大盘环境「${macroEnv.regimeLabel.replace(/^[^\u4e00-\u9fa5]+/, '')}」限制正T抄底`);
+    forwardTMode = 'BLOCKED';
+    riskFlags.push(`大盘处于「${macroEnv.regimeLabel.replace(/^[^\u4e00-\u9fa5]+/, '')}」，全市场严防恐慌砸盘`);
+  } else if (macroCautious) {
+    if (pat.techRegime === 'BULL' && pat.nextDayBias !== 'REVERSE_ONLY' && holding.fundamentalRisk !== 'high') {
+      // 个股自身是多头排列且无明显抛压形态：大盘分化下允许「回踩企稳轻仓正T」
+      allowForwardT = true;
+      forwardTMode = 'CAUTIOUS';
+      positiveFlags.push('大盘偏弱但本股呈日线多头排列，回踩均价/支撑企稳可做轻仓正T');
+    } else {
+      allowForwardT = false;
+      forwardTMode = 'BLOCKED';
+      riskFlags.push(`大盘「${macroEnv.regimeLabel.replace(/^[^\u4e00-\u9fa5]+/, '')}」+ 本股非强势多头，限制正T抄底`);
+    }
   } else if (macroEnv?.regime === 'VOLUME_ATTACK') {
-    positiveFlags.push('大盘放量偏强，允许适度放宽卖T防卖飞');
+    positiveFlags.push('大盘放量偏强，回踩均价企稳可积极正T，拉升放宽卖T防卖飞');
   }
 
   // 维度 2：个股前一日量价K线形态
   if (pat.nextDayBias === 'REVERSE_ONLY') {
     allowForwardT = false;
+    forwardTMode = 'BLOCKED';
     riskFlags.push(`昨日形态「${pat.patternLabel}」提示上方抛压/空头惯性`);
   } else if (pat.nextDayBias === 'FORWARD_FIRST') {
     positiveFlags.push(`昨日「${pat.patternLabel}」显示下方买盘承接`);
@@ -699,6 +715,7 @@ export function buildPreMarketPlan({
   // 维度 3：个股趋势技术面
   if (pat.techRegime === 'BEAR' || holding.fundamentalRisk === 'high') {
     allowForwardT = false;
+    forwardTMode = 'BLOCKED';
     riskFlags.push(pat.techRegime === 'BEAR' ? '日线均线空头排列，禁止逆势正T' : '标的风险等级偏高，禁盲目低吸');
   } else if (pat.techRegime === 'BULL') {
     positiveFlags.push('日线均线多头排列，趋势支撑有效');
@@ -733,6 +750,7 @@ export function buildPreMarketPlan({
 
     if (f10Grade === 'D' || unlockRisk) {
       allowForwardT = false;
+      forwardTMode = 'BLOCKED';
       riskFlags.push(unlockRisk ? 'F10 检测到近期解禁供给冲击，严禁正T接飞刀' : `F10 综合评级偏弱(${f10Grade}级/${f10Score}分)，严控加仓风险`);
     } else if (deductWarn) {
       riskFlags.push('F10 扣非利润承压，低吸须严设止损');
@@ -786,9 +804,9 @@ export function buildPreMarketPlan({
   const expectedAmpPct = round2(atrPct);
   const canCoverFee = feeTrip.netProfit > 0 && expectedAmpPct >= 1.45;
 
-  // 综合盘前行动方向
+  // 综合盘前行动方向（同时兼顾强势多头可做正T + 弱势/雷区反T优先）
   let biasCode = 'BOTH';
-  let biasLabel = '正反T均可 · 等触区确认';
+  let biasLabel = '正反T均可 · 先触区先做';
   let biasTone = 'info';
   if (!canCoverFee) {
     biasCode = 'SKIP';
@@ -802,35 +820,43 @@ export function buildPreMarketPlan({
     biasCode = 'FORWARD_FIRST';
     biasLabel = '正T优先（急跌企稳先买·冲高卖）';
     biasTone = 'buy';
+  } else if (forwardTMode === 'CAUTIOUS') {
+    biasCode = 'BOTH';
+    biasLabel = '多头正反T均可（正T轻仓等企稳）';
+    biasTone = 'buy';
   } else if (pat.nextDayBias === 'REVERSE_FIRST') {
     biasCode = 'REVERSE_FIRST';
-    biasLabel = '冲高反T优先（防早盘脉冲回落）';
+    biasLabel = '冲高反T / 回踩正T均可';
     biasTone = 'warn';
   }
 
-  // ---- 3 套盘前情景应对剧本 ----
+  const forwardShares = forwardTMode === 'CAUTIOUS' ? Math.max(100, Math.floor((suggestShares * 0.7) / 100) * 100) : suggestShares;
+
+  // ---- 3 套盘前情景应对剧本（明确同时给出「反T策略」和「正T策略」） ----
   const scenarios = [
     {
       id: 'surge',
-      title: '📈 情景 A：高开 / 早盘冲高',
+      title: '🔴 情景 A（反T方案）：高开 / 早盘冲高先卖后买',
       tone: 'sell',
-      zone: `${sellZoneLow.toFixed(2)} ~ ${sellZoneHigh.toFixed(2)}`,
+      zone: `先卖 ${sellZoneLow.toFixed(2)}~${sellZoneHigh.toFixed(2)} → 接回 ${buyZoneHigh.toFixed(2)}`,
       action: !canCoverFee
         ? '若早盘无量微涨则不动；仅放量冲过卖区上沿再考虑逢高减仓。'
         : `冲入 ${sellZoneLow.toFixed(2)}~${sellZoneHigh.toFixed(2)} 且分时出现拐头/量能滞涨时，反 T 先卖 ${suggestShares} 股；回落至 ${buyZoneHigh.toFixed(2)} 附近企稳接回（扣费预估净赚 +${feeTrip.netProfit.toFixed(2)} 元）。`,
     },
     {
       id: 'dip',
-      title: '📉 情景 B：低开 / 盘中下杀',
+      title: allowForwardT ? '🟢 情景 B（正T方案）：低开 / 回踩企稳先买后卖' : '⚠️ 情景 B（风控拦截）：低开下杀禁盲目正T',
       tone: allowForwardT ? 'buy' : 'danger',
-      zone: `${buyZoneLow.toFixed(2)} ~ ${buyZoneHigh.toFixed(2)}`,
+      zone: allowForwardT
+        ? `先买 ${buyZoneLow.toFixed(2)}~${buyZoneHigh.toFixed(2)} → 高卖 ${sellZoneLow.toFixed(2)}`
+        : `仅回补区 ${buyZoneLow.toFixed(2)}~${buyZoneHigh.toFixed(2)}`,
       action: allowForwardT
-        ? `回踩 ${buyZoneLow.toFixed(2)}~${buyZoneHigh.toFixed(2)} 且连续 ≥6 分钟不再创新低、分时站上短均线拐头时，可轻仓正 T 先买 ${suggestShares} 股；跌破防守位 ${defenseStop.toFixed(2)} 放弃加仓。`
-        : `⚠️ 盘前已触发风控锁（${riskFlags[0] || '弱势/缩量环境'}）：早盘下杀严禁盲目正 T 接飞刀！${buyZoneLow.toFixed(2)}~${buyZoneHigh.toFixed(2)} 仅作「先卖后买回补观察区」，须等缩量止跌结构确认。`,
+        ? `回踩 ${buyZoneLow.toFixed(2)}~${buyZoneHigh.toFixed(2)} 且连续 ≥6 分钟不再创新低、分时站上短均线拐头时，${forwardTMode === 'CAUTIOUS' ? '轻仓' : ''}正 T 先买 ${forwardShares} 股，拉升至 ${sellZoneLow.toFixed(2)} 附近卖出底仓锁定差价（需预留现金约 ¥${(buyZoneHigh * forwardShares).toFixed(0)}）；跌破防守位 ${defenseStop.toFixed(2)} 放弃加仓。`
+        : `⚠️ 盘前已触发风控锁（${riskFlags[0] || '弱势/缩量环境'}）：早盘下杀严禁盲目正 T 接飞刀！${buyZoneLow.toFixed(2)}~${buyZoneHigh.toFixed(2)} 仅作「已先卖后的反 T 回补观察区」，须等缩量止跌且不再创新低再接回。`,
     },
     {
       id: 'flat',
-      title: '〰️ 情景 C：缩量窄幅横盘',
+      title: '〰️ 情景 C（观望方案）：缩量窄幅横盘不动',
       tone: 'wait',
       zone: `${buyZoneHigh.toFixed(2)} ~ ${sellZoneLow.toFixed(2)}`,
       action: `若早盘 15 分钟振幅 < 1.2% 且量能萎缩，股价在区间中游横盘时坚决管住手不做 T（按 ${suggestShares} 股往返费用 ¥${feeTrip.totalFees.toFixed(2)}，窄幅硬做只会给券商打工）。`,

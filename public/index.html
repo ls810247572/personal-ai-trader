@@ -163,6 +163,12 @@
             <h2>交互式做 T 扣费测算器（按当前万 2.5 费率）</h2>
           </div>
           <form id="tCalcForm" class="form-grid">
+            <label class="full-span">做 T 方向模式
+              <select id="tCalcDirection" class="input">
+                <option value="reverse">🔴 反 T（先高卖底仓 → 再低价买回）</option>
+                <option value="forward">🟢 正 T（先低吸买入 → 再高价卖底仓）</option>
+              </select>
+            </label>
             <label>标的
               <select id="tCalcCode" class="input"></select>
             </label>
@@ -181,10 +187,10 @@
               <button type="button" class="share-chip ratio" data-ratio="0.5">半仓</button>
               <button type="button" class="share-chip ratio" data-ratio="1">全仓</button>
             </div>
-            <label>反 T 卖出价（元）
+            <label><span id="lblTCalcSell">反 T 卖出价（元）</span>
               <input id="tCalcSell" type="number" step="0.01" value="11.80" class="input" />
             </label>
-            <label>反 T 买回价（元）
+            <label><span id="lblTCalcBuy">反 T 买回价（元）</span>
               <input id="tCalcBuy" type="number" step="0.01" value="11.45" class="input" />
             </label>
             <button type="submit" class="btn btn-primary full-span">计算扣费后净收益</button>

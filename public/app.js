@@ -1134,14 +1134,27 @@ function syncShareChipActive() {
   });
 }
 
+function syncTCalcDirectionUi() {
+  const dir = document.getElementById('tCalcDirection')?.value || 'reverse';
+  const lblSell = document.getElementById('lblTCalcSell');
+  const lblBuy = document.getElementById('lblTCalcBuy');
+  if (lblSell) lblSell.textContent = dir === 'forward' ? '正 T 卖出底仓价（元）' : '反 T 卖出价（元）';
+  if (lblBuy) lblBuy.textContent = dir === 'forward' ? '正 T 先买入价（元）' : '反 T 买回价（元）';
+}
+
 window.applyIntradaySuggestion = async (code) => {
   const item = intradaySuggestItems.find((x) => x.code === code);
   if (!item) return;
   const sel = document.getElementById('tCalcCode');
+  const dirSel = document.getElementById('tCalcDirection');
   const shInput = document.getElementById('tCalcShares');
   const sellInput = document.getElementById('tCalcSell');
   const buyInput = document.getElementById('tCalcBuy');
   if (sel) sel.value = item.code;
+  if (dirSel) {
+    dirSel.value = item.recommendedTMode === 'FORWARD_T' ? 'forward' : 'reverse';
+    syncTCalcDirectionUi();
+  }
   if (shInput) shInput.value = item.suggestShares || 300;
   if (sellInput) sellInput.value = Number(item.tSellLow || item.currentPrice).toFixed(2);
   if (buyInput) buyInput.value = Number(item.tBuyHigh || item.currentPrice).toFixed(2);
@@ -1158,19 +1171,30 @@ window.applyIntradaySuggestion = async (code) => {
 };
 
 async function runTCalc() {
+  const dir = document.getElementById('tCalcDirection')?.value || 'reverse';
+  const shares = Number(document.getElementById('tCalcShares').value);
+  const sellPrice = Number(document.getElementById('tCalcSell').value);
+  const buyPrice = Number(document.getElementById('tCalcBuy').value);
   const res = await api('/api/calc/t-trade', {
     method: 'POST',
     body: JSON.stringify({
       code: document.getElementById('tCalcCode').value,
-      shares: Number(document.getElementById('tCalcShares').value),
-      sellPrice: Number(document.getElementById('tCalcSell').value),
-      buyPrice: Number(document.getElementById('tCalcBuy').value),
+      shares,
+      sellPrice,
+      buyPrice,
     }),
   });
+  const needCash = Number((buyPrice * shares).toFixed(2));
+  const availCash = Number(appState?.summary?.cash || 0);
+  const modeHint =
+    dir === 'forward'
+      ? `<div class="muted" style="margin-top:4px;color:${availCash >= needCash ? '#86efac' : '#fca5a5'}">🟢 正 T 先买需占用现金约 <strong>¥${fmtMoney(needCash)}</strong>（当前可用现金 ¥${fmtMoney(availCash)}，${availCash >= needCash ? '资金充足' : '⚠️ 现金不足，请减少股数'}）</div>`
+      : `<div class="muted" style="margin-top:4px">🔴 反 T 先卖底仓不占用额外现金，回落接回即可锁定差价</div>`;
   document.getElementById('tCalcResult').innerHTML = `
     <div>毛价差收益：<strong>${fmtSigned(res.grossProfit, ' 元')}</strong> ｜ 总费用（佣金+印花税+过户费）：<strong>¥${fmtMoney(res.totalFees)}</strong></div>
     <div style="margin-top:6px;font-size:16px">扣费后净收益：<strong class="${colorClass(res.netProfit)}">${fmtSigned(res.netProfit, ' 元')}</strong></div>
     <div class="muted" style="margin-top:4px">盈亏平衡价差：${res.breakEvenSpread} 元/股 ｜ 摊薄底仓成本：${res.costReductionPerShare} 元/股 → 新成本 ${res.newCostPrice} 元</div>
+    ${modeHint}
   `;
 }
 
@@ -1731,6 +1755,11 @@ async function init() {
   document.getElementById('btnTestL3')?.addEventListener('click', () => testLlmLayer('layer3'));
   document.getElementById('btnRefreshPremarket')?.addEventListener('click', () => loadPreMarketReport(true));
   document.getElementById('btnRefreshScorecard')?.addEventListener('click', () => loadSignalScorecard(true));
+  document.getElementById('tCalcDirection')?.addEventListener('change', () => {
+    syncTCalcDirectionUi();
+    runTCalc();
+  });
+  syncTCalcDirectionUi();
 
   updateMainSoundUi();
   document.getElementById('btnSoundToggleMain')?.addEventListener('click', () => {
