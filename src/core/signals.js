@@ -672,6 +672,8 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
   const closes = bars.map((b) => b.close);
   let soFarHigh = -Infinity;
   let soFarLow = Infinity;
+  let lastNewHighIdx = 0;
+  let lastNewLowIdx = 0;
   let postOpenHigh = -Infinity;
   let postOpenLow = Infinity;
   let cumVol = 0;
@@ -680,12 +682,42 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
     const b = bars[i];
     const p = b.close;
     const vw = b.vwap > 0 ? b.vwap : p;
+    const changePctAtI = refPrev > 0 ? ((p - refPrev) / refPrev) * 100 : 0;
     // 09:50 之后采用 09:33 起算的盘中有效高低点，防止 09:30 开盘首分钟跳空尖刺扭曲全天分位
     const refHi = i >= 20 && postOpenHigh > -Infinity ? postOpenHigh : soFarHigh;
     const refLo = i >= 20 && postOpenLow < Infinity ? postOpenLow : soFarLow;
     const span = Math.max(0.01, refHi - refLo);
     const soFarAmp = refPrev > 0 ? ((refHi - refLo) / refPrev) * 100 : 0;
     const dev = vw > 0 ? ((p - vw) / vw) * 100 : 0;
+
+    // 单边趋势与止跌结构识别（严格仅使用 bars[0..i]，100% 零未来函数）
+    const vwLookbackIdx = Math.max(0, i - 12);
+    const vwOld = bars[vwLookbackIdx].vwap > 0 ? bars[vwLookbackIdx].vwap : bars[vwLookbackIdx].close;
+    const vwapSlopePct = vwOld > 0 ? ((vw - vwOld) / vwOld) * 100 : 0;
+
+    const persistWin = Math.min(15, i + 1);
+    let belowVwapCnt = 0;
+    let aboveVwapCnt = 0;
+    for (let k = i - persistWin + 1; k <= i; k++) {
+      const kv = bars[k].vwap > 0 ? bars[k].vwap : bars[k].close;
+      if (bars[k].close < kv) belowVwapCnt += 1;
+      if (bars[k].close > kv) aboveVwapCnt += 1;
+    }
+    const belowVwapRatio = persistWin > 0 ? belowVwapCnt / persistWin : 0;
+    const aboveVwapRatio = persistWin > 0 ? aboveVwapCnt / persistWin : 0;
+
+    const ma8Win = Math.min(8, i + 1);
+    let sumMa8 = 0;
+    for (let k = i - ma8Win + 1; k <= i; k++) sumMa8 += bars[k].close;
+    const ma8 = ma8Win > 0 ? sumMa8 / ma8Win : p;
+
+    const barsSinceLow = i - lastNewLowIdx;
+    const barsSinceHigh = i - lastNewHighIdx;
+
+    let min5 = Infinity;
+    for (let k = Math.max(0, i - 4); k <= i; k++) {
+      if (bars[k].close < min5) min5 = bars[k].close;
+    }
 
     // 融合「盘中有效分位」与「近 60 分钟局部波段分位」
     const w60Start = Math.max(3, i - 60);
@@ -718,6 +750,28 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
     const prev2 = i > 1 ? bars[i - 2].close : prev1;
     const turningDown = pullback >= turnMin && (p < prev1 || p < prev2);
     const turningUp = rebound >= turnMin && (p > prev1 || p > prev2);
+
+    // 真实止跌结构确认：至少 6 分钟未创新低 + (站上近 8 分钟均线拐头 或 形成抬高底且明显企稳回抽)
+    const hasBaseStructure =
+      barsSinceLow >= 6 &&
+      ((p > ma8 && p > prev1) || (min5 > soFarLow + 0.005 && rebound >= Math.max(0.28, effAmp * 0.09)));
+
+    // 单边下杀/阴跌体制（持续压在黄线下方 + 均价线向下或明显跌幅 + 未形成止跌底）
+    const isWaterfallDown =
+      i >= 10 &&
+      dev <= -0.35 &&
+      belowVwapRatio >= 0.72 &&
+      (vwapSlopePct <= -0.1 || changePctAtI <= -1.8) &&
+      !hasBaseStructure;
+
+    // 单边强势逼空体制（持续压在黄线上方 + 均价线向上 + 刚创新高未拐头）
+    const isStrongSqueezeUp =
+      i >= 10 &&
+      dev >= 0.35 &&
+      aboveVwapRatio >= 0.72 &&
+      (vwapSlopePct >= 0.1 || changePctAtI >= 2.2) &&
+      barsSinceHigh <= 4 &&
+      !turningDown;
 
     const avgVolSoFar = cumVol / Math.max(1, i + 1);
     const v3Count = Math.min(3, i + 1);
@@ -766,10 +820,13 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
 
     let sellScore = s1 + s2 + s3 + s4 + s5;
     let sellGate = '';
-    // 防卖飞门禁：正在放量创日内新高逼空中，等待第一次滞涨拐头再卖
+    // 防卖飞门禁：正在放量创日内新高逼空中，或单边强势推升未拐头，等待滞涨拐头再卖
     if (p >= soFarHigh && p > prev1 && volRatio3m >= 1.15 && dev < 2.4) {
       sellScore = Math.min(54, sellScore);
       sellGate = '分时放量创新高逼空中，已压制卖T防卖飞';
+    } else if (isStrongSqueezeUp) {
+      sellScore = Math.min(46, sellScore);
+      sellGate = '单边强势沿均价线逼空推升，已压制卖T防卖飞';
     }
     if ((b.time || '') >= '14:45') {
       sellScore = Math.min(48, sellScore);
@@ -828,14 +885,21 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
 
     let buyScore = b1 + b2 + b3 + b4 + b5;
     let buyGate = '';
-    // 防接飞刀门禁：放量创日内新低杀跌中，严禁盲目低吸
-    if (p <= soFarLow && p < prev1 && volRatio3m >= 1.15) {
+    // 强防接飞刀门禁 1：单边下杀/阴跌体制（持续压在均价线下方且未形成止跌底），强制屏蔽买T与挂买预警
+    if (isWaterfallDown) {
+      buyScore = Math.min(42, buyScore);
+      buyGate = '单边下杀阴跌中（均价线向下且未形成止跌底），已强制屏蔽买T防接飞刀';
+    } else if (p <= soFarLow && p < prev1 && volRatio3m >= 1.15) {
       buyScore = Math.min(44, buyScore);
       buyGate = '分时放量创日内新低杀跌中，触发防接飞刀拦截';
+    } else if (dev <= -0.5 && barsSinceLow < 5) {
+      // 刚创新低不到 5 分钟的小反抽极易成为下跌中继，必须等二次不破前低确认止跌
+      buyScore = Math.min(52, buyScore);
+      buyGate = '刚创日内新低不足 5 分钟，防下跌中继小反抽，等二次不破前低再买T';
     }
     if (holding.fundamentalRisk === 'high' && !turningUp && dev < -0.25) {
-      buyScore = Math.min(48, buyScore);
-      buyGate = '弱势股未企稳拐头，仅限先卖后买回补';
+      buyScore = Math.min(46, buyScore);
+      buyGate = buyGate || '弱势股未企稳拐头，仅限先卖后买回补';
     }
     buyScore = clamp(buyScore, 0, 100);
 
@@ -848,6 +912,10 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
       volRatio3m,
       turningDown,
       turningUp,
+      isWaterfallDown,
+      isStrongSqueezeUp,
+      hasBaseStructure,
+      barsSinceLow,
       sellScore,
       buyScore,
       sellGate,
@@ -882,11 +950,19 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
 
   for (let i = 0; i < bars.length; i++) {
     const b = bars[i];
-    if ((b.high || b.close) > soFarHigh) soFarHigh = b.high || b.close;
-    if ((b.low || b.close) < soFarLow) soFarLow = b.low || b.close;
+    const barHi = b.high || b.close;
+    const barLo = b.low || b.close;
+    if (barHi >= soFarHigh) {
+      soFarHigh = barHi;
+      lastNewHighIdx = i;
+    }
+    if (barLo <= soFarLow) {
+      soFarLow = barLo;
+      lastNewLowIdx = i;
+    }
     if (i >= 3) {
-      if ((b.high || b.close) > postOpenHigh) postOpenHigh = b.high || b.close;
-      if ((b.low || b.close) < postOpenLow) postOpenLow = b.low || b.close;
+      if (barHi > postOpenHigh) postOpenHigh = barHi;
+      if (barLo < postOpenLow) postOpenLow = barLo;
     }
     cumVol += b.volume || 0;
 
@@ -899,8 +975,9 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
     const isNarrowAtPoint = Math.max(ev.soFarAmp, fullSoFarAmp) < minProfitableAmpAtOpen;
     const repeatStep = Math.max(0.009, (ev.adaptDev || 0.5) / 100);
 
-    // 严格防刷屏：必须有明确拐头(或极高共振≥76)；同方向连发必须创出明显更优价差(≥0.9%或1倍波动带)且间隔≥25m
+    // 严格防刷屏与防接飞刀/卖飞：任何风控门禁激活时绝不发图上买卖点标记
     const canEmitSell =
+      !ev.sellGate &&
       ev.sellScore >= 62 &&
       ev.sellScore >= ev.buyScore + 12 &&
       (ev.turningDown || ev.sellScore >= 76) &&
@@ -910,6 +987,7 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
         : sameSideStreak < 3 && i - lastSellIdx >= 25 && b.close >= lastSellPrice * (1 + repeatStep));
 
     const canEmitBuy =
+      !ev.buyGate &&
       ev.buyScore >= 62 &&
       ev.buyScore >= ev.sellScore + 12 &&
       (ev.turningUp || ev.buyScore >= 76) &&
@@ -1005,12 +1083,17 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
     intradayActionLabel = `⚪ 窄幅震荡(${amplitudePct}%) · 慎做T`;
     intradayActionTone = 'wait';
     intradayAdvice = `今日振幅 ${amplitudePct}% 偏窄（按 ${suggestShares} 股测算往返手续费 ¥${estIntradayTrip.totalFees.toFixed(2)}，占 ${feeBreakEvenPct}%）。分时图上已用浅色标出日内高低结构参考点，但实盘强做 T 容易白打工，优先盯波动更大的票（如振幅 ≥ 2%）。`;
+  } else if (latestEval?.isWaterfallDown) {
+    intradayStatus = 'WATERFALL_GUARD';
+    intradayActionLabel = `🛡️ 单边阴跌 · 禁接飞刀`;
+    intradayActionTone = 'warn';
+    intradayAdvice = `分时处于单边下杀（持续压在均价线 ${currentVwap.toFixed(2)} 下方且未形成止跌底），已自动屏蔽买T信号与挂买预警，严禁盲目抄底接飞刀！若早盘已先反 T 卖出，等连续 6 分钟不再创新低且拐头站上短期均线再接回。`;
   } else if (intradaySellScore >= 48 && intradaySellScore >= intradayBuyScore) {
     intradayStatus = 'T_SELL_PREP';
     intradayActionLabel = `🟡 临近分时卖T区 (${intradaySellScore}分)`;
     intradayActionTone = 'warn';
     intradayAdvice = `分时向卖T区（${tSellLow.toFixed(2)}~${tSellHigh.toFixed(2)}）靠拢，密切盯盘：若继续放量逼空不卖飞，一旦出现冲高回落拐头立即反 T 卖出 ${suggestShares} 股。`;
-  } else if (intradayBuyScore >= 48 && intradayBuyScore > intradaySellScore) {
+  } else if (intradayBuyScore >= 48 && intradayBuyScore > intradaySellScore && !latestEval?.buyGate) {
     intradayStatus = 'T_BUY_PREP';
     intradayActionLabel = `🔵 临近分时买T区 (${intradayBuyScore}分)`;
     intradayActionTone = 'buy';
@@ -1035,6 +1118,10 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
     recommendedTMode = 'SKIP';
     recommendedTLabel = `观望慎做（振幅${amplitudePct}%·扣5元佣金薄）`;
     recommendedTTone = 'wait';
+  } else if (latestEval?.isWaterfallDown) {
+    recommendedTMode = 'REVERSE_T';
+    recommendedTLabel = '反T优先（单边阴跌·禁盲目正T接飞刀）';
+    recommendedTTone = 'sell';
   } else if (holding.fundamentalRisk === 'high' && changePct <= 0) {
     recommendedTMode = 'REVERSE_T';
     recommendedTLabel = '反T优先（弱势股冲高先卖·正T慎抄底）';
@@ -1049,14 +1136,16 @@ export function buildIntradayTPayload({ holding, bars = [], prevClose = 0, feeCo
     recommendedTTone = 'buy';
   }
 
-  // 两级提前挂单预警（股价距卖T/买T区 <= 0.30% 或分时共振 >= 48 即提前发「轻叮」，给足时间去东方财富挂单）
+  // 两级提前挂单预警（必须先通过防接飞刀/防卖飞风控门禁，绝不在单边砸盘时无脑催促挂买单！）
   const distToTSellPct = currentPrice > 0 ? round2(((tSellLow - currentPrice) / currentPrice) * 100) : 99;
   const distToTBuyPct = currentPrice > 0 ? round2(((currentPrice - tBuyHigh) / currentPrice) * 100) : 99;
   const latestTime = latest?.time || '10:00';
+  const buyBlocked = Boolean(latestEval?.buyGate) || Boolean(latestEval?.isWaterfallDown);
+  const sellBlocked = Boolean(latestEval?.sellGate) || Boolean(latestEval?.isStrongSqueezeUp);
   let preAlert = null;
   if (canCoverFee) {
-    const nearSell = latestTime < '14:45' && (distToTSellPct <= 0.3 || intradaySellScore >= 48);
-    const nearBuy = distToTBuyPct <= 0.3 || intradayBuyScore >= 48;
+    const nearSell = !sellBlocked && latestTime < '14:45' && intradaySellScore >= 48 && (distToTSellPct <= 0.3 || intradaySellScore >= 52);
+    const nearBuy = !buyBlocked && intradayBuyScore >= 48 && (distToTBuyPct <= 0.3 || intradayBuyScore >= 52);
     if (nearSell && intradaySellScore >= intradayBuyScore) {
       const isTrig = intradaySellScore >= 62;
       preAlert = {
