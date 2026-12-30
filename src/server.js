@@ -103,7 +103,7 @@ function sanitizeRouterConfig(cfg) {
   };
 }
 
-export function createAppServer({ storePath = STORE_FILE } = {}) {
+export function createRequestHandler({ storePath = STORE_FILE } = {}) {
   let state = loadStore(storePath);
 
   function readCachedDailyBars(code) {
@@ -337,7 +337,7 @@ export function createAppServer({ storePath = STORE_FILE } = {}) {
     return { newAlerts, view: computeDashboardView() };
   }
 
-  const server = http.createServer(async (req, res) => {
+  return async function handleRequest(req, res) {
     try {
       const url = new URL(req.url, 'http://127.0.0.1');
       const pathname = url.pathname;
@@ -1089,9 +1089,11 @@ export function createAppServer({ storePath = STORE_FILE } = {}) {
     } catch (err) {
       sendJson(res, 400, { error: err.message || '请求处理失败' });
     }
-  });
+  };
+}
 
-  return server;
+export function createAppServer(options = {}) {
+  return http.createServer(createRequestHandler(options));
 }
 
 // 直接运行时启动本地服务 + 后台静默预热 9 只持仓的分时与 5 分钟 K 线缓存（Windows 盘符大小写不敏感）

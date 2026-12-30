@@ -13,7 +13,9 @@ import { fileURLToPath } from 'node:url';
 import { round2, round4 } from './fees.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const CACHE_DIR = path.resolve(__dirname, '../../data/market_cache');
+export const CACHE_DIR = process.env.VERCEL
+  ? '/tmp/personal-ai-trader-cache'
+  : path.resolve(__dirname, '../../data/market_cache');
 
 // 内存高速缓存（盘中 4 秒 TTL，收盘/休市后 5 分钟 TTL，避免切股票重复等网络）
 const memoryCache = new Map();

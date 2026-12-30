@@ -10,7 +10,7 @@ import { DEFAULT_ROUTER_CONFIG } from './core/router.js';
 import { INITIAL_ACCOUNT, INITIAL_HOLDINGS } from './core/simulator.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const DATA_DIR = path.resolve(__dirname, '../data');
+export const DATA_DIR = process.env.VERCEL ? '/tmp/personal-ai-trader-data' : path.resolve(__dirname, '../data');
 export const STORE_FILE = path.join(DATA_DIR, 'store.json');
 
 function createDefault10DayCard() {
@@ -31,7 +31,7 @@ export function createDefaultState() {
     version: 1,
     account: { ...INITIAL_ACCOUNT },
     holdings: INITIAL_HOLDINGS.map((h) => ({ ...h })),
-    watchlist: [],
+    watchlist: [{ code: '600036', name: '招商银行', addedAt: today }],
     feeConfig: { ...DEFAULT_FEE_CONFIG },
     disciplineRules: { ...DEFAULT_DISCIPLINE_RULES },
     routerConfig: structuredClone(DEFAULT_ROUTER_CONFIG),

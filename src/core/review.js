@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { round2 } from './fees.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const REPORTS_DIR = path.resolve(__dirname, '../../reports');
+export const REPORTS_DIR = process.env.VERCEL
+  ? '/tmp/personal-ai-trader-reports'
+  : path.resolve(__dirname, '../../reports');
 
 export function generateDailyReview(dashboardView) {
   const dateStr = new Date().toISOString().slice(0, 10);
